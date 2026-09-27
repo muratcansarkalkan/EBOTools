@@ -144,9 +144,9 @@ def _load_png_rgba_stdlib(path: str | Path):
         prev = row
 
     rgba = bytearray(width * height * 4)
-    # Preserve the same orientation used by the Blender path: flip vertically once.
+    # PNG scanlines are already top-to-bottom; preserve their row order.
     for y in range(height):
-        src = rows[height - 1 - y]
+        src = rows[y]
         for x in range(width):
             s = x * channels
             d = (y * width + x) * 4
@@ -204,6 +204,65 @@ def _load_rgba_png(path: str | Path):
                 bpy.data.images.remove(img)
             except Exception:
                 pass
+
+def _validate_mip_levels(value: int) -> int:
+    value = int(value)
+    if value < 1 or value > 16:
+        raise SyntheticFshError(f"Native FSH mip levels must be between 1 and 16, got {value}.")
+    return value
+
+
+def _mip_levels_to_min_32(width: int, height: int) -> int:
+    """Return a mip count that never produces a level below 32 pixels on either axis."""
+    width = int(width)
+    height = int(height)
+    levels = 1
+    while levels < 16:
+        next_width = max(1, width // 2)
+        next_height = max(1, height // 2)
+        if next_width < 32 or next_height < 32:
+            break
+        width, height = next_width, next_height
+        levels += 1
+    return levels
+
+
+def _downsample_rgba_alpha_aware(image):
+    """Downsample 2x using premultiplied-alpha box filtering."""
+    sw, sh, src = image["width"], image["height"], image["rgba"]
+    dw, dh = max(1, sw // 2), max(1, sh // 2)
+    out = bytearray(dw * dh * 4)
+    for y in range(dh):
+        for x in range(dw):
+            samples = []
+            for oy in range(2):
+                sy = min(sh - 1, y * 2 + oy)
+                for ox in range(2):
+                    sx = min(sw - 1, x * 2 + ox)
+                    o = (sy * sw + sx) * 4
+                    samples.append((src[o], src[o+1], src[o+2], src[o+3]))
+            alpha_sum = sum(px[3] for px in samples)
+            a = int(round(alpha_sum / len(samples)))
+            if alpha_sum > 0:
+                r = int(round(sum(px[0] * px[3] for px in samples) / alpha_sum))
+                g = int(round(sum(px[1] * px[3] for px in samples) / alpha_sum))
+                b = int(round(sum(px[2] * px[3] for px in samples) / alpha_sum))
+            else:
+                r = int(round(sum(px[0] for px in samples) / len(samples)))
+                g = int(round(sum(px[1] for px in samples) / len(samples)))
+                b = int(round(sum(px[2] for px in samples) / len(samples)))
+            d = (y * dw + x) * 4
+            out[d:d+4] = bytes((max(0,min(255,r)), max(0,min(255,g)), max(0,min(255,b)), max(0,min(255,a))))
+    return {"width": dw, "height": dh, "rgba": bytes(out)}
+
+
+def _mip_chain(image, levels: int):
+    levels = _validate_mip_levels(levels)
+    chain = [image]
+    while len(chain) < levels:
+        chain.append(_downsample_rgba_alpha_aware(chain[-1]))
+    return tuple(chain)
+
 
 def _has_real_alpha(image) -> bool:
     rgba = image["rgba"]
@@ -342,23 +401,53 @@ def _encode_dxt5(image):
     return bytes(out)
 
 
-def _encode_native_texture(path: str | Path):
+def _encode_argb1555(image):
+    out=bytearray()
+    rgba=image["rgba"]
+    for i in range(image["width"] * image["height"]):
+        r,g,b,a=rgba[i*4:i*4+4]
+        value=((1 if a >= 128 else 0) << 15) | (((r*31+127)//255) << 10) | (((g*31+127)//255) << 5) | ((b*31+127)//255)
+        out += struct.pack("<H", value)
+    return bytes(out)
+
+
+def _encode_native_texture(path: str | Path, mip_levels: int = 1, format_code: int | None = None):
     image = _load_rgba_png(path)
-    if _has_real_alpha(image):
+    # mip_levels == 0 means generate automatically down to the 32-pixel cutoff.
+    if int(mip_levels) == 0:
+        mip_levels = _mip_levels_to_min_32(image["width"], image["height"])
+    else:
+        mip_levels = _validate_mip_levels(mip_levels)
+    chain = _mip_chain(image, mip_levels)
+    requested = (format_code & 0x7F) if format_code is not None else None
+    if requested == 0x7E:
+        fmt_name = "ARGB1555"
+        fmt_code = 0x7E
+        payload = b"".join(_encode_argb1555(level) for level in chain)
+    elif requested == FSH_DXT1:
+        fmt_name = "DXT1"
+        fmt_code = FSH_DXT1
+        payload = b"".join(_encode_dxt1(level) for level in chain)
+    elif requested == FSH_DXT5:
         fmt_name = "DXT5"
         fmt_code = FSH_DXT5
-        payload = _encode_dxt5(image)
+        payload = b"".join(_encode_dxt5(level) for level in chain)
+    elif _has_real_alpha(image):
+        fmt_name = "DXT5"
+        fmt_code = FSH_DXT5
+        payload = b"".join(_encode_dxt5(level) for level in chain)
     else:
         fmt_name = "DXT1"
         fmt_code = FSH_DXT1
-        payload = _encode_dxt1(image)
-
+        payload = b"".join(_encode_dxt1(level) for level in chain)
     return {
         "format_name": fmt_name,
         "format_code": fmt_code,
         "payload": payload,
         "width": image["width"],
         "height": image["height"],
+        "mip_levels": mip_levels,
+        "mip_dimensions": tuple((level["width"], level["height"]) for level in chain),
     }
 
 def _native_block(encoded) -> bytes:
@@ -366,9 +455,14 @@ def _native_block(encoded) -> bytes:
     hdr = bytearray(32)
     hdr[0] = encoded["format_code"]
     hdr[1] = 1
+    mip_levels = _validate_mip_levels(encoded.get("mip_levels", 1))
+    # EA stores additional mip count in the high nibble: N total -> (N-1)<<12.
+    hdr[3] = (mip_levels - 1) << 4
     # Matches the successful native test / common ShpF image block form.
     hdr[8:12] = (0x20).to_bytes(4, "little")
-    hdr[12:16] = len(payload).to_bytes(4, "little")
+    # EA 4-mip court blocks store the complete image-block size here.
+    size_field = len(payload) + 32 if mip_levels > 1 else len(payload)
+    hdr[12:16] = size_field.to_bytes(4, "little")
     hdr[24:28] = int(encoded["width"]).to_bytes(4, "little")
     hdr[28:32] = int(encoded["height"]).to_bytes(4, "little")
     block = bytes(hdr) + payload
@@ -439,7 +533,12 @@ def _build_native_shpf_from_blocks(
     return output
 
 
-def _prepare_native_textures(textures: dict[str, str | Path]):
+def _prepare_native_textures(
+    textures: dict[str, str | Path],
+    mip_levels_by_name: dict[str, int] | None = None,
+    mip_all_to_32: bool = False,
+):
+    mip_levels_by_name = dict(mip_levels_by_name or {})
     encoded = {}
     blocks = {}
     paths = {}
@@ -452,7 +551,8 @@ def _prepare_native_textures(textures: dict[str, str | Path]):
                 f"TextureName {name!r} maps to two different PNG files."
             )
         paths[name] = path
-        e = _encode_native_texture(path)
+        mip_levels = 0 if (mip_all_to_32 and name not in mip_levels_by_name) else mip_levels_by_name.get(name, 1)
+        e = _encode_native_texture(path, mip_levels)
         encoded[name] = e
         blocks[name] = _native_block(e)
     return paths, encoded, blocks
@@ -464,7 +564,14 @@ def _partition_native_blocks(
     explicit: dict[str, str] | None = None,
 ):
     """Deterministic two-bin partition using exact native block sizes."""
-    explicit = explicit or {}
+    explicit = dict(explicit or {})
+
+    # NBA Live playoff/finals adboard texture must stay in the main stadium FSH.
+    if "odrn" in textures:
+        # odrn is a hard engine convention: keep it in xxxxstd.fsh even if a
+        # material/archive override attempted to place it in VRAM.
+        explicit["odrn"] = "MAIN"
+
     bins = {"MAIN": {}, "VRAM": {}}
 
     for name, where in explicit.items():
@@ -518,27 +625,47 @@ def create_native_fsh_pair(
     main_path: str | Path,
     vram_path: str | Path,
     explicit: dict[str, str] | None = None,
+    mip_levels_by_name: dict[str, int] | None = None,
+    mip_all_to_32: bool = False,
 ):
     if len(textures) < 2:
         raise SyntheticFshError(
             "Native MAIN/VRAM pair currently requires at least two distinct textures."
         )
 
-    paths, encoded, blocks = _prepare_native_textures(textures)
+    paths, encoded, blocks = _prepare_native_textures(
+        textures,
+        mip_levels_by_name,
+        mip_all_to_32=mip_all_to_32,
+    )
     bins, predicted = _partition_native_blocks(paths, blocks, explicit)
 
     main_final = _build_native_shpf_from_blocks(bins["MAIN"], main_path)
     vram_final = _build_native_shpf_from_blocks(bins["VRAM"], vram_path)
 
+    dorna_final = None
+    if "odrn" in blocks:
+        main_path_obj = Path(main_path).resolve()
+        stem = main_path_obj.stem
+        dorna_stem = stem[:-3] + "dorna" if stem.lower().endswith("std") else stem + "_dorna"
+        dorna_final = _build_native_shpf_from_blocks(
+            {"odrn": blocks["odrn"]},
+            main_path_obj.with_name(dorna_stem + main_path_obj.suffix),
+        )
+
     result = {
         "MAIN": main_final,
         "VRAM": vram_final,
+        "DORNA": dorna_final,
         "main_textures": tuple(sorted(bins["MAIN"])),
         "vram_textures": tuple(sorted(bins["VRAM"])),
+        "dorna_textures": ("odrn",) if dorna_final is not None else (),
         "formats": {n: encoded[n]["format_name"] for n in sorted(encoded)},
+        "mip_levels": {n: encoded[n]["mip_levels"] for n in sorted(encoded)},
         "final_sizes": {
             "MAIN": main_final.stat().st_size,
             "VRAM": vram_final.stat().st_size,
+            "DORNA": dorna_final.stat().st_size if dorna_final is not None else 0,
         },
     }
     return result
@@ -568,16 +695,21 @@ def prepare_newfsh_workspace(
     return work
 
 
-def create_native_fsh(textures, output_path):
+def create_native_fsh(textures, output_path, mip_levels_by_name=None, mip_all_to_32=False):
     """Build one native ShpF archive from TextureName -> PNG path."""
     if not textures:
         raise SyntheticFshError("Cannot build an FSH with no textures.")
-    _paths, encoded, blocks = _prepare_native_textures(textures)
+    _paths, encoded, blocks = _prepare_native_textures(
+        textures,
+        mip_levels_by_name,
+        mip_all_to_32=mip_all_to_32,
+    )
     final = _build_native_shpf_from_blocks(blocks, output_path)
     return {
         "path": final,
         "textures": tuple(sorted(blocks)),
         "formats": {n: encoded[n]["format_name"] for n in sorted(encoded)},
+        "mip_levels": {n: encoded[n]["mip_levels"] for n in sorted(encoded)},
         "size": final.stat().st_size,
     }
 
@@ -688,6 +820,8 @@ def create_native_fsh_merged(
     *,
     reference_fsh=None,
     required_names=(),
+    mip_levels_by_name=None,
+    mip_all_to_32=False,
 ):
     """Build FSH using Blender PNGs plus untouched fallback entries.
 
@@ -704,7 +838,11 @@ def create_native_fsh_merged(
             blocks.update(read_shpf_blocks(ref))
 
     if textures:
-        _paths,enc,new_blocks=_prepare_native_textures(textures)
+        _paths,enc,new_blocks=_prepare_native_textures(
+            textures,
+            mip_levels_by_name,
+            mip_all_to_32=mip_all_to_32,
+        )
         blocks.update(new_blocks)
         encoded.update(enc)
 

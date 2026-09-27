@@ -1202,6 +1202,22 @@ def _texture_inputs(objects):
     return result
 
 
+def _parse_mip32_names(value):
+    names=set()
+    for raw in str(value or '').replace(';', ',').split(','):
+        name=raw.strip()
+        if name:
+            names.add(synthetic_fsh._validate_asset_name(name))
+    return names
+
+
+def _mip32_map(value, textures, all_to_32=False):
+    if all_to_32:
+        return {name:0 for name in textures}
+    names=_parse_mip32_names(value)
+    return {name:0 for name in textures if name in names}
+
+
 def _base_output_name(filepath):
     p=Path(filepath)
     s=p.stem
@@ -1334,6 +1350,12 @@ class NBA_OT_export_backboard_package(Operator, ExportHelper):
                 outdir/f"{base_name}.fsh",
                 reference_fsh=(refs["main_fsh"] if refs and refs["main_fsh"].is_file() else None),
                 required_names=required_main_names,
+                mip_levels_by_name=_mip32_map(
+                    context.scene.nba_live_backboard_mip32_names,
+                    main_textures,
+                    context.scene.nba_live_backboard_mip32_all,
+                ),
+                mip_all_to_32=bool(context.scene.nba_live_backboard_mip32_all),
             )
 
             # Reflection FSH follows the actual bbd_refl materials.
@@ -1346,6 +1368,12 @@ class NBA_OT_export_backboard_package(Operator, ExportHelper):
                 outdir/f"{base_name}_refl.fsh",
                 reference_fsh=outdir/f"{base_name}.fsh",
                 required_names=refl_names,
+                mip_levels_by_name=_mip32_map(
+                    context.scene.nba_live_backboard_mip32_names,
+                    refl_textures,
+                    context.scene.nba_live_backboard_mip32_all,
+                ),
+                mip_all_to_32=bool(context.scene.nba_live_backboard_mip32_all),
             )
 
         except (ValueError,OSError,synthetic_fsh.SyntheticFshError) as exc:
@@ -1421,6 +1449,9 @@ class NBA_PT_backboard_tools(Panel):
         else:
             package.label(text="Collections: bbd / bbd_trans / bbd_refl")
         package.label(text="Reference EBO is optional")
+        package.prop(context.scene, "nba_live_backboard_mip32_all", text="Mip all textures to 32")
+        package.prop(context.scene, "nba_live_backboard_mip32_names", text="Mip to 32 TextureNames")
+        package.label(text="If unchecked above, only these TextureNames get mipmaps")
         package.operator(NBA_OT_export_backboard_package.bl_idname, icon='PACKAGE')
 
         info = layout.box()
@@ -1464,6 +1495,16 @@ def register():
         description="Use NBA Live 2005 backboard RMS profiles and require bbd_shad",
         default=False,
     )
+    bpy.types.Scene.nba_live_backboard_mip32_all = BoolProperty(
+        name="Mip all textures to 32",
+        description="Generate mip levels down to the 32-pixel cutoff for every exported backboard texture",
+        default=False,
+    )
+    bpy.types.Scene.nba_live_backboard_mip32_names = StringProperty(
+        name="Mip to 32 TextureNames",
+        description="Comma-separated TextureNames to generate mip levels down to the 32-pixel cutoff",
+        default="",
+    )
     bpy.types.Scene.nba_live_backboard_game = EnumProperty(
         name="Backboard Game",
         items=(
@@ -1479,6 +1520,6 @@ def register():
 def unregister():
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
-    for name in ("nba_live_backboard_mode", "nba_live_backboard_2005", "nba_live_backboard_game", "nba_live_backboard_reference"):
+    for name in ("nba_live_backboard_mode", "nba_live_backboard_2005", "nba_live_backboard_game", "nba_live_backboard_reference", "nba_live_backboard_mip32_all", "nba_live_backboard_mip32_names"):
         if hasattr(bpy.types.Scene, name):
             delattr(bpy.types.Scene, name)

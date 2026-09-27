@@ -633,6 +633,8 @@ def repack_archive(
     *,
     required_names: frozenset[str] = frozenset(),
     excluded_names: frozenset[str] = frozenset(),
+    mip32_names: frozenset[str] = frozenset(),
+    mip32_all: bool = False,
 ) -> Path:
     """Rebuild an FSH natively, preserving untouched image blocks byte-for-byte."""
     try:
@@ -657,7 +659,16 @@ def repack_archive(
     replacement_blocks: dict[str, bytes] = {}
     try:
         for name in sorted(expected):
-            encoded = synthetic_fsh._encode_native_texture(images / f"{name_map[name]}.png")
+            original_entry = next((entry for entry in archive.entries if entry.name == name), None)
+            original_mips = ((original_entry.flags >> 12) & 0xF) + 1 if original_entry is not None else 1
+            mip_levels = 0 if (mip32_all or name in mip32_names) else original_mips
+            original_format = (original_entry.format_code & 0x7F) if original_entry is not None else None
+            preserve_format = original_format if original_format in {0x60, 0x62, 0x7E} else None
+            encoded = synthetic_fsh._encode_native_texture(
+                images / f"{name_map[name]}.png",
+                mip_levels=mip_levels,
+                format_code=preserve_format,
+            )
             replacement_blocks[name] = synthetic_fsh._native_block(encoded)
     except synthetic_fsh.SyntheticFshError as exc:
         raise FshError(str(exc)) from exc

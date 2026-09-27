@@ -22,6 +22,18 @@ APP_TITLE = "NBA Live FSH Tool"
 SUPPORTED_IMAGE_SUFFIXES = {".png"}
 
 
+def parse_mip32_names(value: str | None) -> frozenset[str]:
+    if not value:
+        return frozenset()
+    names = []
+    for raw in value.replace(';', ',').split(','):
+        name = raw.strip()
+        if not name:
+            continue
+        names.append(synthetic_fsh._validate_asset_name(name))
+    return frozenset(names)
+
+
 def png_map(folder: str | Path) -> dict[str, Path]:
     root = Path(folder).resolve()
     if not root.is_dir():
@@ -57,6 +69,7 @@ def rebuild_many(
     paths: list[str | Path],
     texture_root: str | Path,
     output_root: str | Path,
+    mip32_names: frozenset[str] = frozenset(),
 ) -> list[Path]:
     textures = Path(texture_root).resolve()
     output = Path(output_root).resolve()
@@ -68,7 +81,7 @@ def rebuild_many(
         if not folder.is_dir() and len(paths) == 1:
             # Convenience: a directly selected extracted folder is valid for one archive.
             folder = textures
-        results.append(fsh_archive.repack_archive(archive, folder, output))
+        results.append(fsh_archive.repack_archive(archive, folder, output, mip32_names=mip32_names))
     return results
 
 
@@ -90,14 +103,19 @@ def _creation_folders(input_root: str | Path) -> list[Path]:
     return folders
 
 
-def create_many(input_root: str | Path, output_root: str | Path) -> list[Path]:
+def create_many(
+    input_root: str | Path,
+    output_root: str | Path,
+    mip32_names: frozenset[str] = frozenset(),
+) -> list[Path]:
     output = Path(output_root).resolve()
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for folder in _creation_folders(input_root):
         textures = png_map(folder)
         target = output / f"{folder.name}.fsh"
-        result = synthetic_fsh.create_native_fsh(textures, target)
+        mip_map = {name: 0 for name in textures if name in mip32_names}
+        result = synthetic_fsh.create_native_fsh(textures, target, mip_levels_by_name=mip_map)
         results.append(Path(result["path"]))
     return results
 
@@ -114,10 +132,12 @@ def _cli() -> argparse.ArgumentParser:
     p.add_argument("files", nargs="+", help="Original FSH files")
     p.add_argument("-t", "--textures", required=True, help="Texture root")
     p.add_argument("-o", "--output", required=True, help="Output root")
+    p.add_argument("--mip32", default="", help="Comma-separated TextureNames to rebuild with mip levels down to the 32-pixel cutoff")
 
     p = sub.add_parser("create", help="Create one or many FSH files from PNG folders")
     p.add_argument("input", help="PNG folder or parent folder containing PNG subfolders")
     p.add_argument("-o", "--output", required=True, help="Output root")
+    p.add_argument("--mip32", default="", help="Comma-separated TextureNames to create with mip levels down to the 32-pixel cutoff")
     return parser
 
 
@@ -128,9 +148,9 @@ def run_cli(argv: list[str]) -> int:
         if args.command == "extract":
             results = extract_many(args.files, args.output)
         elif args.command == "rebuild":
-            results = rebuild_many(args.files, args.textures, args.output)
+            results = rebuild_many(args.files, args.textures, args.output, parse_mip32_names(args.mip32))
         elif args.command == "create":
-            results = create_many(args.input, args.output)
+            results = create_many(args.input, args.output, parse_mip32_names(args.mip32))
         else:
             parser.print_help()
             return 0
@@ -222,6 +242,7 @@ def run_gui() -> int:
     rebuild_files_var = tk.StringVar(value="No original FSH files selected")
     rebuild_tex_var = tk.StringVar()
     rebuild_out_var = tk.StringVar()
+    rebuild_mip32_var = tk.StringVar()
 
     def choose_rebuild_files():
         nonlocal rebuild_files
@@ -253,7 +274,10 @@ def run_gui() -> int:
             if not rebuild_out_var.get():
                 raise ValueError("Choose an output folder.")
             set_status(f"Rebuilding {len(rebuild_files)} archive(s)...")
-            results = rebuild_many(rebuild_files, rebuild_tex_var.get(), rebuild_out_var.get())
+            results = rebuild_many(
+                rebuild_files, rebuild_tex_var.get(), rebuild_out_var.get(),
+                parse_mip32_names(rebuild_mip32_var.get()),
+            )
             set_status(f"Rebuilt {len(results)} archive(s).")
             messagebox.showinfo(
                 APP_TITLE,
@@ -265,7 +289,10 @@ def run_gui() -> int:
 
     ttk.Label(
         rebuild_tab,
-        text="Rebuild from folders created by Extract FSH. The original archive preserves its layout/order.",
+        text=(
+            "Edit/rebuild an existing FSH. PNGs matching existing TextureNames replace them; "
+            "new PNG filenames add new textures; original entries with no PNG are preserved."
+        ),
         wraplength=720,
     ).pack(anchor="w", pady=(0, 12))
     ttk.Button(rebuild_tab, text="Select Original FSH Files...", command=choose_rebuild_files).pack(anchor="w")
@@ -273,7 +300,9 @@ def run_gui() -> int:
     ttk.Button(rebuild_tab, text="Extracted Texture Root...", command=choose_rebuild_tex).pack(anchor="w")
     ttk.Entry(rebuild_tab, textvariable=rebuild_tex_var).pack(fill="x", pady=(4, 12))
     ttk.Button(rebuild_tab, text="Output Folder...", command=choose_rebuild_out).pack(anchor="w")
-    ttk.Entry(rebuild_tab, textvariable=rebuild_out_var).pack(fill="x", pady=(4, 16))
+    ttk.Entry(rebuild_tab, textvariable=rebuild_out_var).pack(fill="x", pady=(4, 12))
+    ttk.Label(rebuild_tab, text="Mip-to-32 TextureNames (comma-separated, e.g. 0009, 0000):").pack(anchor="w")
+    ttk.Entry(rebuild_tab, textvariable=rebuild_mip32_var).pack(fill="x", pady=(4, 16))
     ttk.Button(rebuild_tab, text="Rebuild", command=do_rebuild).pack(anchor="w")
 
     # Create ----------------------------------------------------------------
@@ -281,6 +310,7 @@ def run_gui() -> int:
     notebook.add(create_tab, text="Create FSH")
     create_in_var = tk.StringVar()
     create_out_var = tk.StringVar()
+    create_mip32_var = tk.StringVar()
 
     def choose_create_in():
         value = filedialog.askdirectory(parent=root, title="Choose PNG folder or parent folder")
@@ -299,7 +329,9 @@ def run_gui() -> int:
             if not create_out_var.get():
                 raise ValueError("Choose an output folder.")
             set_status("Creating FSH archive(s)...")
-            results = create_many(create_in_var.get(), create_out_var.get())
+            results = create_many(
+                create_in_var.get(), create_out_var.get(), parse_mip32_names(create_mip32_var.get())
+            )
             set_status(f"Created {len(results)} FSH archive(s).")
             messagebox.showinfo(
                 APP_TITLE,
@@ -322,7 +354,9 @@ def run_gui() -> int:
     ttk.Button(create_tab, text="PNG Folder / Parent Folder...", command=choose_create_in).pack(anchor="w")
     ttk.Entry(create_tab, textvariable=create_in_var).pack(fill="x", pady=(4, 12))
     ttk.Button(create_tab, text="Output Folder...", command=choose_create_out).pack(anchor="w")
-    ttk.Entry(create_tab, textvariable=create_out_var).pack(fill="x", pady=(4, 16))
+    ttk.Entry(create_tab, textvariable=create_out_var).pack(fill="x", pady=(4, 12))
+    ttk.Label(create_tab, text="Mip-to-32 TextureNames (comma-separated):").pack(anchor="w")
+    ttk.Entry(create_tab, textvariable=create_mip32_var).pack(fill="x", pady=(4, 16))
     ttk.Button(create_tab, text="Create FSH File(s)", command=do_create).pack(anchor="w")
 
     footer = ttk.Frame(root, padding=(10, 0, 10, 10))

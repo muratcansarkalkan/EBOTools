@@ -940,6 +940,15 @@ def _extract_batch_geometry(court: ebo_core.Court, mesh_record: ebo_core.Mesh, o
     return results
 
 
+def _parse_mip32_names(value):
+    names=set()
+    for raw in str(value or '').replace(';', ',').split(','):
+        name=raw.strip()
+        if name:
+            names.add(ebo_core.validate_material_name(name))
+    return frozenset(names)
+
+
 def export_environment(context, filepath: str, settings) -> tuple[int, list[Path]]:
     collection = _active_collection(context)
     if collection is None:
@@ -1203,7 +1212,13 @@ def export_environment(context, filepath: str, settings) -> tuple[int, list[Path
                 if canonical in archive.texture_names:
                     excluded[archive.path.name].add(canonical)
 
+        requested_mip32 = _parse_mip32_names(settings.mip32_texture_names)
         for archive in archives:
+            archive_mip32=set()
+            for name in requested_mip32:
+                canonical=fsh_archive.resolve_entry_name(archive, name)
+                if canonical in ((archive.texture_names | required[archive.path.name]) - excluded[archive.path.name]):
+                    archive_mip32.add(canonical)
             rebuilt_archives.append(
                 fsh_archive.repack_archive(
                     archive,
@@ -1211,6 +1226,8 @@ def export_environment(context, filepath: str, settings) -> tuple[int, list[Path
                     destination.parent,
                     required_names=frozenset(required[archive.path.name]),
                     excluded_names=frozenset(excluded[archive.path.name]),
+                    mip32_names=frozenset(archive_mip32),
+                    mip32_all=bool(settings.mip32_all_textures),
                 )
             )
 
@@ -1261,6 +1278,16 @@ class NBAEnvironmentSettings(bpy.types.PropertyGroup):
         name="Repack FSH on Export",
         description="Rebuild the original main and VRAM texture archives natively",
         default=False,
+    )
+    mip32_all_textures: BoolProperty(
+        name="Mip all textures to 32",
+        description="Generate mip levels down to the 32-pixel cutoff for every rebuilt texture",
+        default=False,
+    )
+    mip32_texture_names: StringProperty(
+        name="Mip to 32 TextureNames",
+        description="Comma-separated TextureNames to generate mip levels down to the 32-pixel cutoff",
+        default="",
     )
     new_material_name: StringProperty(
         name="New Texture Name",
@@ -1682,6 +1709,8 @@ class NBA_PT_environment_panel(bpy.types.Panel):
         box.prop(settings, "additional_texture_directory")
         box.prop(settings, "extract_fsh")
         box.prop(settings, "repack_fsh")
+        box.prop(settings, "mip32_all_textures")
+        box.prop(settings, "mip32_texture_names")
 
         box = layout.box()
         box.label(text="Court / Stadium EBO", icon="MESH_DATA")

@@ -308,6 +308,17 @@ def _all_unique_texture_sources(objs):
 
 
 
+def _mip32_map(value, textures, all_to_32=False):
+    if all_to_32:
+        return {name:0 for name in textures}
+    names=set()
+    for raw in str(value or '').replace(';', ',').split(','):
+        name=raw.strip()
+        if name:
+            names.add(synthetic_fsh._validate_asset_name(name))
+    return {name:0 for name in textures if name in names}
+
+
 def _balanced_texture_inputs(objs):
     alltex,explicit=_all_unique_texture_sources(objs)
     return alltex,explicit
@@ -418,6 +429,12 @@ class NBA_OT_create_stadium_package(bpy.types.Operator,ExportHelper):
                 outdir/f'{base}.fsh',
                 outdir/f'{base}_vram.fsh',
                 explicit,
+                mip_levels_by_name=_mip32_map(
+                    context.scene.nba_live_fsh_mip32_names,
+                    alltex,
+                    context.scene.nba_live_fsh_mip32_all,
+                ),
+                mip_all_to_32=bool(context.scene.nba_live_fsh_mip32_all),
             )
             main_fsh=packed['MAIN']
             vram_fsh=packed['VRAM']
@@ -557,6 +574,12 @@ class NBA_OT_create_court_package(bpy.types.Operator,ExportHelper):
                 outdir/f'{base}.fsh',
                 outdir/f'{base}_vram.fsh',
                 explicit,
+                mip_levels_by_name=_mip32_map(
+                    context.scene.nba_live_fsh_mip32_names,
+                    alltex,
+                    context.scene.nba_live_fsh_mip32_all,
+                ),
+                mip_all_to_32=bool(context.scene.nba_live_fsh_mip32_all),
             )
             main_fsh=packed['MAIN']
             vram_fsh=packed['VRAM']
@@ -606,6 +629,9 @@ class NBA_PT_synthetic_static_creator(bpy.types.Panel):
         package.label(text='Mode')
         package.prop(context.scene,'nba_live_stadium_mode',text='Stadium')
         package.prop(context.scene,'nba_live_court_mode',text='Court')
+        package.prop(context.scene,'nba_live_fsh_mip32_all',text='Mip all textures to 32')
+        package.prop(context.scene,'nba_live_fsh_mip32_names',text='Mip to 32 Textures')
+        package.label(text='If unchecked above, only these TextureNames get mipmaps; e.g. 0009, 0000')
         if context.scene.nba_live_stadium_mode and context.scene.nba_live_court_mode:
             package.label(text='Choose Stadium OR Court, not both',icon='ERROR')
         elif context.scene.nba_live_stadium_mode:
@@ -647,6 +673,16 @@ def register():
         description='Export selected meshes using the NBA court profile',
         default=False,
     )
+    bpy.types.Scene.nba_live_fsh_mip32_all=BoolProperty(
+        name='Mip all textures to 32',
+        description='Generate mip levels down to the 32-pixel cutoff for every exported texture',
+        default=False,
+    )
+    bpy.types.Scene.nba_live_fsh_mip32_names=StringProperty(
+        name='Mip to 32 TextureNames',
+        description='Comma-separated TextureNames to generate mip levels down to the 32-pixel cutoff',
+        default='',
+    )
     bpy.types.Scene.nba_live_court_game=EnumProperty(
         name='Court Game',
         items=(
@@ -659,6 +695,6 @@ def register():
 
 def unregister():
     for cls in reversed(CLASSES): bpy.utils.unregister_class(cls)
-    for name in ('nba_live_stadium_mode','nba_live_court_mode','nba_live_court_game'):
+    for name in ('nba_live_stadium_mode','nba_live_court_mode','nba_live_court_game','nba_live_fsh_mip32_all','nba_live_fsh_mip32_names'):
         if hasattr(bpy.types.Scene,name):
             delattr(bpy.types.Scene,name)
