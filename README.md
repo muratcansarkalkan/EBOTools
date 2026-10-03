@@ -1,87 +1,298 @@
-# NBA Live Environment Tools v1.5
+# NBA Live Environment Tools v1.5.7
 
-Combined Blender add-on for importing, editing, and exporting NBA Live
-environment/static EBO models and FSH textures across 2005-08, plus the supported
-2005/06 player-head workflows.
+Blender tools for importing, editing, rebuilding, and creating NBA Live EBO-based models and their related FSH textures.
 
-Keep backups of original game files and test exported assets individually in-game.
+The add-on is focused on the NBA Live 2005-08 PC asset generation, with dedicated workflows for stadiums, courts, backboards, nets, player/coach morph models, native FSH archives, and selected original-Xbox arena assets.
 
-## Supported workflows
+> Keep backups of original game files and test exported assets individually in-game before distributing a finished package.
 
-- NBA Live 2005/06 high-detail player head EBO models
-- Player-head vertex-position editing with original EA vertex IDs preserved
-- Player-head source-file verification and overwrite protection
-- NBA Live 2005-08 court and stadium EBO models
-- Transparent stadium parts
-- Adding, renaming, and removing stadium EBO material groups
-- Adding new stadium texture names
-- Selecting the main or `_vram` FSH archive for each new texture
-- Championship trophy and NBA Live 2005/06 ball models
-- Main, transparent, reflection, shadow, and playground backboard variants
-- Existing vertex-position and UV editing
-- Topology rebuilding for decoded static court and stadium geometry
-- Native main and `_vram` FSH extraction and repacking
-- Slot-qualified FSH names such as `texture0:ball`
-- Automatic RGB-to-RGBA PNG conversion before FSH packing
-- Automatic placeholder PNGs when textures or archives cannot be resolved
+## What is new in v1.5.7
 
-## Installation
+### Native mipmap generation
 
-Install the extension through **Edit > Preferences > Add-ons > Install from
-Disk**, then enable **NBA Live EBO Tools**.
+FSH rebuilding can now generate native EA-style mip chains instead of always writing a single image level.
 
-The Player / Coach Morph EBO workflow asks you to choose the base EBO directly.
-No base EBO files are bundled with the add-on.
+The Blender workflows provide two controls:
 
-The tools appear under the **NBA Live** tab in the 3D Viewport sidebar.
+```text
+Mip all textures to 32
+Mip to 32 TextureNames
+```
 
-## Player heads
+- Enable **Mip all textures to 32** to mip every rebuilt/exported texture.
+- Leave it disabled and enter comma-separated TextureNames to mip only selected textures.
+- Mips are generated successively at half width/height until the next level would make either dimension smaller than 32 pixels.
 
-Use the **EBO Head Tools** panel:
+Examples:
 
-1. Select NBA Live 2005 or NBA Live 2006.
-2. Import the original player head EBO.
-3. Move existing vertices in Blender.
-4. Export to a new EBO filename.
+```text
+1024x1024 -> 512x512 -> 256x256 -> 128x128 -> 64x64 -> 32x32
+512x64    -> 256x32
+128x128   -> 64x64 -> 32x32
+64x32     -> single level
+```
 
-The imported mesh remembers its game version, original player EBO, source-file
-hash, base model, original EA vertex IDs, and original vertex positions.
+The writer uses the native FSH mip-count encoding and concatenates mip payloads in EA order: base level first, followed by each smaller level.
 
-Player heads are deliberately fixed-topology:
+Alpha textures use alpha-aware downsampling to reduce dark fringes around transparent artwork. When rebuilding supported existing formats, DXT1, DXT5, and ARGB1555 are preserved where possible instead of being unnecessarily converted.
 
-- NBA Live 2005 requires 734 rendered vertices and uses a sparse coordinate
-  morph stream.
-- NBA Live 2006 requires 733 rendered vertices and uses a dense coordinate
-  morph stream.
-- Do not add, delete, merge, subdivide, or reorder head vertices.
-- Export never overwrites the original player EBO.
-- NBA Live 2005 edits that require expanding an omitted sparse coordinate are
-  rejected instead of resizing and corrupting the file.
+Mip-to-32 support is available in:
 
-## Importing an EBO
+- existing EBO + FSH repacking;
+- scratch stadium export;
+- scratch court export;
+- backboard package export.
 
-1. Keep the EBO beside its corresponding `.fsh` and `_vram.fsh` files, or set
-   their directory in the import panel.
-2. Enable **Extract FSH on Import** when the PNG files have not already been
-   extracted.
-3. Import the EBO.
-4. Edit the imported objects, UV maps, supported geometry, or materials.
+The bundled standalone `fsh_tool.py` also supports selective mip-to-32 generation by TextureName through its GUI field and `--mip32` CLI argument.
 
-Do not delete or rename imported Blender objects. Their names identify the
-original EBO geometry records during export.
+### `odrn` / dorna handling
 
-If an FSH archive is absent, invalid, unsupported, or missing a required
-texture, import continues with a 64×64 magenta-and-black placeholder PNG. The
-placeholder is placed in the normal extracted-texture directory and attached
-to the Blender material. Existing PNG files are never overwritten.
+Stadium playoff/finals adboard texture `odrn` now follows the engine-specific layout automatically during native stadium package creation:
 
-When the FSH directory supplies a slot-qualified name, the placeholder keeps
-its safe working filename. For example, `texture0:ball` becomes
-`texture0-ball.png`.
+```text
+xxxxstd.fsh      -> contains odrn
+xxxxstd_vram.fsh -> odrn is not moved here
+xxxxdorna.fsh    -> contains only odrn
+```
 
-## EBO material naming
+For example, exporting `boststd.ebo` with an `odrn` texture creates:
 
-Imported materials use:
+```text
+boststd.fsh
+boststd_vram.fsh
+bostdorna.fsh
+```
+
+Even if a material/archive override attempts to place `odrn` in VRAM, the stadium FSH writer forces it back into the main `xxxxstd.fsh` archive.
+
+### Backboard mip support
+
+The Backboard EBO panel now has the same mip controls as the environment tools:
+
+```text
+Mip all textures to 32
+Mip to 32 TextureNames
+```
+
+They apply to generated/rebuilt backboard FSH textures while keeping the existing backboard package and semantic shot-clock workflow intact.
+
+---
+
+## Major v1.5.6 features retained in v1.5.7
+
+### Full jumbotron material set
+
+The **NBA Live Environments** panel includes **Create Full Jumbotron Set**.
+
+Choose a source material and the tool creates the complete 69-channel jumbotron material set for the active mesh. The supported channels cover:
+
+- home and away score hundreds/tens/ones;
+- game clock minutes/seconds;
+- shot clock;
+- period;
+- timeouts;
+- team fouls;
+- active-player slots 1-5 for both teams;
+- player number tens/ones;
+- player points tens/ones;
+- player fouls.
+
+All jumbotron RMS materials may share one atlas texture. Runtime identity remains separate from FSH texture identity, so materials such as:
+
+```text
+jumbo [JumboHomeTens]
+jumbo [JumboHomeOnes]
+jumbo [JumboAwayTens]
+jumbo [JumboAwayOnes]
+jumbo [JumboGameMinTens]
+jumbo [JumboShotOnes]
+jumbo [JumboPeriod]
+```
+
+can all point to one `jumbo` texture.
+
+During export, `Jumbo*` runtime-bound material rows are retargeted to the shared `jumbo` FSH texture while their separate `gJumbo..._RMRuntime` bindings remain intact. Old per-channel texture names that were explicitly replaced by the shared atlas are omitted when no final material still references them.
+
+### Semantic backboard shot-clock materials
+
+Backboard shot-clock channels use readable Blender-facing material labels while preserving the game's native `time` / `tnum` texture names and runtime data.
+
+The six canonical channels are:
+
+```text
+EBO.time [NBAShotClock_GameMinTens]
+EBO.time [NBAShotClock_GameMinOnes]
+EBO.time [NBAShotClock_GameSecTens]
+EBO.time [NBAShotClock_GameSecOnes]
+
+EBO.tnum [NBAShotClock_ShotClockTens]
+EBO.tnum [NBAShotClock_ShotClockOnes]
+```
+
+Their native channel indices are:
+
+```text
+0 = GameMinTens
+1 = GameMinOnes
+2 = GameSecTens
+3 = GameSecOnes
+4 = ShotClockTens
+5 = ShotClockOnes
+```
+
+The bracketed `NBAShotClock_*` name is authoritative when present. Older imported scenes without semantic aliases can still recover the proven native channel mapping from slot occurrence.
+
+### Shared texture / RMS identity separation
+
+Material identity is no longer assumed to be the texture name alone. Multiple EBO material rows may intentionally use the same FSH texture while keeping different RMS/render-method identities.
+
+This is important for jumbotrons and other atlas-driven materials.
+
+### Xbox arena import
+
+The **Xbox Import** panel can import supported original-Xbox EA Sports VIV/BIG arena assets into Blender.
+
+Supported selections include:
+
+```text
+Stadium (std)
+Stadium Transparent (std_trans)
+Court (crt)
+Backboard (bbd)
+Backboard Transparent (bbd_trans)
+Stadium + Transparent
+Backboard + Transparent
+All Supported Arena Models
+```
+
+Supported XSH textures can be extracted and assigned automatically.
+
+Xbox support is **import only**. The tool does not export/repack Xbox EBO/XSH/VIV files.
+
+---
+
+# Requirements
+
+## Blender
+
+The extension manifest requires:
+
+```text
+Blender 4.2 or newer
+```
+
+Blender 5.x is recommended for the current workflow.
+
+The tools appear under:
+
+```text
+3D Viewport > Sidebar > NBA Live
+```
+
+## Games
+
+The main PC environment workflows target NBA Live 2005-08-era EBO/FSH assets. Some specialized tools are game-specific:
+
+- backboard package creation: NBA Live 2005 / 2006 profiles;
+- weighted net tool: verified NBA Live 06 profile;
+- player/coach morph workflow: supported base/source EBO profiles only;
+- scratch court package export: NBA Live 2005 / 2006 profiles.
+
+---
+
+# Installation
+
+1. Open Blender.
+2. Go to **Edit > Preferences > Add-ons / Extensions**.
+3. Choose **Install from Disk**.
+4. Select the EBO Tools ZIP.
+5. Enable **NBA Live Environment Tools**.
+6. Open the 3D Viewport and press **N**.
+7. Select the **NBA Live** tab.
+
+All major panels are collapsed by default so only the workflow you need has to be expanded.
+
+---
+
+# Main panels
+
+```text
+NBA Live Environments
+Stadium / Court EBO
+Backboard EBO
+Net EBO
+Player / Coach Morph EBO
+Xbox Import
+```
+
+| Workflow | Import | Edit | Export/Create |
+|---|---:|---:|---:|
+| Existing PC stadiums | Yes | Yes | Yes |
+| Scratch stadiums | — | Yes | Yes |
+| Existing PC courts | Yes | Yes | Yes |
+| Scratch courts | — | Yes | Yes |
+| Existing backboards | Yes | Yes | Yes |
+| Backboard packages | — | Yes | Yes |
+| NBA Live 06 nets | Yes | Yes | Yes |
+| Player/coach morph EBOs | Yes | Yes | Yes |
+| Native FSH archives | Yes | Yes | Yes |
+| Jumbotron RMS material set | — | Yes | Yes |
+| FBX interchange | Yes | Yes | Yes |
+| Xbox VIV/EBO/XSH | Yes | In Blender | Import only |
+
+---
+
+# 1. NBA Live Environments
+
+Use **NBA Live Environments** for existing PC court/stadium-style EBO assets.
+
+The panel includes:
+
+```text
+FSH Directory
+Extracted Textures
+Extra Texture Folder
+Extract FSH on Import
+Repack FSH on Export
+Mip all textures to 32
+Mip to 32 TextureNames
+Import NBA Live EBO
+Export NBA Live EBO
+Import NBA Live FBX
+Export NBA Live FBX
+Create Full Jumbotron Set
+```
+
+## Existing EBO import
+
+The importer decodes supported Geometry records and preserves metadata needed for rebuilding. Depending on the asset/profile, imported data can include:
+
+- positions;
+- UV coordinates;
+- vertex colors;
+- triangle/material batches;
+- RMS/runtime identity;
+- FSH TextureNames;
+- specialized backboard transform-selector metadata.
+
+Do not casually rename imported Geometry objects. Their names are used to associate Blender objects with the original EBO records during export.
+
+## Static environment editing
+
+Supported court/stadium-style static geometry can be rebuilt with changes including:
+
+- vertex movement;
+- UV changes;
+- vertex-color changes;
+- material reassignment;
+- adding/removing material groups;
+- supported topology rebuilding inside existing Geometry objects.
+
+Specialized backboard, net, and player/morph formats have additional structural requirements and should use their dedicated workflows.
+
+## Material naming
+
+Readable material form:
 
 ```text
 EBO.<texture> [<RMS type>]
@@ -92,71 +303,12 @@ Examples:
 ```text
 EBO.gcon [TextureStadium]
 EBO.odrn [ScrollTextureDim]
-```
-
-The text before the brackets is the texture name. The bracketed text is the
-RMS render-method type; it is not another texture name. The `EBO.` prefix is
-optional for the bracketed form, so `jumbo [JumboHomeOnes]` is valid too.
-
-Texture names are now independent from material/runtime identity. Several
-material rows may intentionally share one FSH texture as long as their RMS
-types differ. For example, all jumbotron channels can use one atlas:
-
-```text
-jumbo [JumboHomeHundreds]
 jumbo [JumboHomeTens]
-jumbo [JumboHomeOnes]
-jumbo [JumboAwayHundreds]
-jumbo [JumboAwayTens]
-jumbo [JumboAwayOnes]
-jumbo [JumboGameMinTens]
-jumbo [JumboGameMinOnes]
-jumbo [JumboGameSecTens]
-jumbo [JumboGameSecOnes]
-jumbo [JumboShotTens]
-jumbo [JumboShotOnes]
-jumbo [JumboPeriod]
-jumbo [JumboHomeTimeouts]
-jumbo [JumboAwayTimeouts]
-jumbo [JumboHomeTeamFoulsTens]
-jumbo [JumboHomeTeamFoulsOnes]
-jumbo [JumboAwayTeamFoulsTens]
-jumbo [JumboAwayTeamFoulsOnes]
 ```
 
-The extended active-five channels follow the same pattern and can share the
-same atlas too, for example:
+The text before the brackets is the texture/AssetName. The bracketed value is the RMS/render-method identity.
 
-```text
-jumbo [JumboHomeCourt1NumberTens]
-jumbo [JumboHomeCourt1NumberOnes]
-jumbo [JumboHomeCourt1PointsTens]
-jumbo [JumboHomeCourt1PointsOnes]
-jumbo [JumboHomeCourt1Fouls]
-jumbo [JumboAwayCourt5NumberTens]
-jumbo [JumboAwayCourt5NumberOnes]
-jumbo [JumboAwayCourt5PointsTens]
-jumbo [JumboAwayCourt5PointsOnes]
-jumbo [JumboAwayCourt5Fouls]
-```
-
-This naming pattern covers court slots 1-5 for both home and away teams.
-
-When **Repack FSH on Export** is enabled, the shared `jumbo` PNG is packed
-once. Old texture names that were explicitly renamed to `jumbo` are omitted
-from the rebuilt archive when no final material still references them. The
-vertical UV position remains authored in Blender, so different font rows can
-share the same atlas while the game plugin changes only the horizontal digit
-cell.
-
-For a new stadium material, create a normal Blender material, give it an EBO
-name, and assign at least one face. A readable RMS-type form is accepted:
-
-```text
-EBO.new0 [TextureStadium]
-```
-
-The explicit form selects both a template and destination archive:
+For a new imported-environment material, the explicit template/archive form is also supported:
 
 ```text
 EBO.<new texture>.<template texture or RMS type>.<main|vram>
@@ -169,333 +321,385 @@ EBO.new0.TextureStadium.main
 EBO.animated_ad.ScrollTextureDim.vram
 ```
 
-The template may be an existing texture/material-group name on that object or
-an RMS type shown in brackets.
+Removing all faces assigned to an original environment material removes that material group during export, as long as the object retains the required compatible structure.
 
-Removing every face assigned to an original stadium material removes that
-material group during export, provided the object retains at least one
-original material group.
+---
 
-## FSH textures
+# 2. Native FSH support
 
-Enable **Repack FSH on Export** to rebuild the asset's archives.
+The current toolchain uses native FSH parsing/rebuilding. GX/Gimex is not required for the supported formats.
 
-- Main and `_vram` textures are staged separately.
-- `:` is replaced with `-` only in working PNG filenames and restored inside
-  the repacked archive.
-- RGB PNG files are converted to opaque RGBA before FSH packing.
-- Each archive is rebuilt from a filtered temporary directory, preventing
-  stale PNGs from leaking between main and `_vram` archives.
-- Placeholder PNGs may be replaced normally before repacking.
+## Extraction formats
 
-## Specialized models
+The native reader supports:
 
-Balls, trophies, backboards, reflection models, and shadow models contain
-specialized runtime and serializer data beyond ordinary static stadium
-geometry.
+```text
+0x60 DXT1
+0x61 DXT3
+0x62 DXT5
+0x6D ARGB4444
+0x78 RGB565
+0x7D BGRA32
+0x7E ARGB1555
+0x7F BGR24
+```
 
-For these models, the add-on currently supports only fixed-topology edits:
+Unsupported indexed/paletted formats are rejected rather than guessed.
 
-- Move existing vertices
-- Edit existing UV coordinates
-- Preserve the original objects, material groups, vertex counts, and faces
+## Rebuilding
 
-Adding, deleting, or rewiring vertices/faces is deliberately rejected before
-an EBO is written. Experimental additive backboard rebuilds either rendered
-distorted geometry or crashed NBA Live, even when their visible stream data
-and known serializer pointers validated. They are therefore not part of this
-release.
+When **Repack FSH on Export** is enabled:
 
-Backboard formats confirmed for fixed-topology import/export include normal,
-transparent, reflection, shadow, shot-clock, and playground declaration
-variants. Playground backboards may use declaration variant `3`; this is a
-normal-bearing geometry declaration, not confirmed skeletal weight data.
+- replacement PNGs are encoded natively;
+- unrelated original FSH blocks can be preserved byte-for-byte;
+- existing TextureNames can be replaced;
+- supported new TextureNames can be added;
+- stale renamed jumbotron texture entries can be excluded;
+- main and `_vram` archives are kept separate;
+- supported original DXT1/DXT5/ARGB1555 format is preserved where possible;
+- original mip count is preserved for unselected rebuilt textures;
+- selected/global mip-to-32 overrides regenerate the chain.
 
-### Backboard transform-selector diagnostics (0.6.1)
+Working filenames safely replace `:` with `-` when needed and restore the original archive name during repacking.
 
-When a specialized descriptor contains a self-validating per-vertex `i16`
-local-palette selector, the importer now exposes it as the POINT-domain integer
-attribute `eagl_transform_selector`. The corresponding local palette size is
-exposed as `eagl_palette_size`. Detection is conservative: the array is accepted
-only when it contains exactly one readable value per vertex and every selector
-is smaller than the declared palette size. This makes the previously hidden
-backboard companion stream inspectable in Blender without changing the stable
-fixed-topology writer.
+## Missing textures
 
-Topology-changing export remains disabled in this release. The new attributes
-are diagnostic groundwork for a future writer that can rebuild selector data
-safely instead of producing structurally plausible but invalid backboards.
+When an expected texture cannot be resolved during supported import workflows, the add-on can create a visible magenta/black placeholder PNG so the model remains inspectable in Blender. Existing real PNGs are not overwritten by placeholder generation.
 
-## Current limitations
+## Archive-size safety
 
-- Creating completely new named EBO objects is unsupported.
-- Specialized-model topology changes are unsupported.
-- Existing supported FSH archives and synthetic package output are handled natively.
-- Player accessory import/export is not included in this release.
-- Unfamiliar EBO or RMS layouts may be rejected rather than exported unsafely.
+The native FSH writer protects against the observed 16 MiB crash boundary and rejects archives that would reach or exceed the configured safety limit.
 
-## Recommended testing sequence
+---
 
-1. Choose the matching game version and import an untouched model.
-2. Export without edits.
-3. Confirm that it loads in-game.
-4. Make one small UV edit and test again.
-5. Make one small vertex-position edit and test again.
-6. For static courts/stadiums only, proceed to material or topology changes.
+# 3. Stadium / Court EBO
 
-If a model fails, retain the original EBO, exported EBO, relevant FSH files,
-the `.blend` file, and the exact Blender material names used.
+The **Stadium / Court EBO** panel creates new static packages from Blender meshes.
 
-## Suggested next research target
+## Stadium packages
 
-The current environment workflow no longer requires GX for supported FSH extraction/repacking.
+Typical collections:
 
-### 0.6.1 backboard selector work
+```text
+std
+std_trans
+```
 
-- Adds **Visualize Transform Selectors** in the NBA Live sidebar when the active imported mesh contains `eagl_transform_selector`. It creates a temporary point-color diagnostic layer and switches the 3D viewport to vertex colors so local selector groups can be seen directly on the model.
-- Specialized additive topology export now carries `eagl_transform_selector` into rebuilt EBO data, validates every value against the material's `eagl_palette_size`, grows the raw i16 selector stream with the vertex stream, relocates its descriptor pointer, and verifies the rebuilt selector stream by reparsing the finished EBO.
-- Selector value is part of export vertex identity, preventing Blender UV/color splitting from accidentally merging vertices that have different transform assignments.
-- If a selector-bearing material is exported without the selector attribute, or contains an out-of-range selector, export aborts instead of writing a potentially crashing EBO.
+Optional reflection collection:
 
+```text
+std_highref
+```
 
-### 0.6.2 experimental arbitrary backboard topology
+The exporter writes the opaque and transparent EBOs plus native main/VRAM FSH archives. Texture placement can be automatic or controlled through material archive metadata.
 
-- Removes the appended-faces-only restriction for specialized backboard batches.
-- Extrusion, deletion and face rewiring are accepted for controlled testing.
-- Rebuilds the current triangle strip from Blender geometry.
-- Rebuilds position, normal, UV, index and detected transform-selector payloads.
-- Supports stream growth/shrinkage while relocating the known serializer pointers.
-- Selector-bearing materials still require a valid `eagl_transform_selector` on every output vertex.
-- This remains experimental: test on copies and start with a very small extrusion.
+If `odrn` is present, it is forced into the main stadium FSH and a separate `xxxxdorna.fsh` containing only `odrn` is created automatically.
 
+## Court packages
 
-### 0.6.3 specialized topology test routing fix
+Scratch court export supports NBA Live 2005 and NBA Live 2006 court profiles and uses the `NBACourt` RMS path.
 
-0.6.2 contained the generalized specialized-topology rebuilder but the public
-`rebuild_from_batches()` entry point still had the older safety gate, so Blender
-never reached the new code. 0.6.3 removes that stale gate:
+Known working Geometry names documented by the panel include:
 
-- unchanged specialized topology -> conservative in-place patcher;
-- changed specialized topology -> selector-aware `_rebuild_specialized_topology()`;
-- static-color geometry -> existing static topology writer.
+```text
+aalogo1Shape   # merged logos
+ccskirt1Shape  # endcourt
+floor4Shape    # floor
+```
 
-This is still an experimental backboard topology path.
+Names are not automatically enforced, so follow the dedicated court documentation when building from scratch.
 
+## Mipmaps
 
-### 0.7.0-alpha.1 strip-preserving topology experiment
+The Stadium/Court panel exposes both:
 
-- Additive specialized edits preserve EA's original triangle strip exactly and append only new faces.
-- Destructive/rewired edits use adjacency-connected strip runs rather than rebuilding every face as an isolated strip.
-- Degenerate bridges are inserted only when another triangle cannot continue the current strip edge.
-- Selector-aware specialized stream rebuilding from 0.6.3 remains enabled.
-- This specifically targets the excessive index-strip growth observed in the crashing topology test.
+```text
+Mip all textures to 32
+Mip to 32 Textures
+```
 
+This is particularly useful for high-contrast court logos, line strips, text, and other textures prone to shimmering at gameplay camera distances.
 
-## 0.7.0-alpha.1 generic descriptor work
+---
 
-The importer now recognizes skinned Geometry from the serialized buffer structure
-(position/normal/UV/index headers and strides) instead of limiting palette counts
-to a few known backboard signatures. Vertex and primitive counts are derived from
-the actual PC vertex/index buffer lengths when parsing these descriptors.
+# 4. Jumbotron materials
 
-This expands import coverage to the tested NBA Live 2005/2006 face LOD, net, and
-2005 backboard samples while retaining the existing 0.6.6 topology/relocation
-work. Export of newly discovered model families should still be treated as
-experimental until each family's serializer semantics are validated in game.
+The jumbotron system supports dynamic stadium displays through dedicated `Jumbo*` RMS bindings.
 
+Use **Create Full Jumbotron Set** to duplicate one source visual material into all 69 supported channels.
 
-## 0.7.0-alpha.2 frontend Geometry research
+A single atlas texture can be shared by all channels. UV placement remains authored in Blender; runtime code changes the horizontal digit/slot selection while the material's UV row identifies the desired atlas row.
 
-- Adds structural recognition for APT/frontend Geometry using position (12-byte), Colour (4-byte), and index (2-byte) PC buffers.
-- Tested parser coverage now includes `score.ebo`, `slctjrsy.ebo`, `lc_l.ebo`, and `ANNOCIO.ebo`.
-- Handles the observed compound frontend material record sufficiently to import its first structural draw without asset-name special cases.
-- Frontend UV placement remains RenderMethod-driven; these descriptors do not carry the ordinary 8-byte UV buffer used by stadium/backboard geometry.
-- Existing 2005/2006 face, net, backboard and stadium parser regressions remain covered.
-- `dunkstd` research samples expose TextureStadium, TextureGlow (2005), TextureScaleOffsetUV, and ScrollTextureDim RenderMethods; no special parser branch was added for them.
+Typical channels include:
 
-Frontend export should be treated as experimental until RenderMethod-driven frontend placement and compound-draw serialization are fully mapped.
+```text
+JumboHomeHundreds
+JumboHomeTens
+JumboHomeOnes
+JumboAwayHundreds
+JumboAwayTens
+JumboAwayOnes
+JumboGameMinTens
+JumboGameMinOnes
+JumboGameSecTens
+JumboGameSecOnes
+JumboShotTens
+JumboShotOnes
+JumboPeriod
+JumboHomeTimeouts
+JumboAwayTimeouts
+JumboHomeTeamFoulsTens
+JumboHomeTeamFoulsOnes
+JumboAwayTeamFoulsTens
+JumboAwayTeamFoulsOnes
+```
 
+The full set also includes Home/Away Court1-Court5 player number, points, and foul channels.
 
-## 0.7.0-alpha.8 structural descriptor metadata
+---
 
-Exporter-side descriptor fields are now carried by each parsed batch as structural
-metadata (PCData, count, primitive, palette and selector word positions) instead of
-being recovered from a profile-name switch. This keeps binary relocation/rebuild
-logic independent from model names and RenderMethod labels.
+# 5. Backboard EBO
 
-Frontend position and BGRA colour streams can now be patched safely when topology is
-unchanged. Frontend topology growth is deliberately rejected until its serializer
-registration is mapped; existing skinned/topology-capable representations retain the
-0.6.6 relocation path. Stadium TextureGlow, TextureScaleOffsetUV and ScrollTextureDim
-samples remain ordinary static Geometry and are included as regression material.
+The **Backboard EBO** panel supports NBA Live 2005/2006 backboard package creation and editing.
 
+Main tools include:
 
-## 0.7.0-alpha.8 frontend topology fix
+```text
+Prepare Imported Backboard
+Create Backboard Weight Groups
+Assign Support
+Assign Board
+Assign Rim
+Transfer Backboard Weights
+Validate Backboard Weights
+Tag Shot Clock Materials
+Validate Shot Clock
+Export Backboard EBO
+Export Backboard Package
+```
 
-Frontend `Position + Colour + Index` descriptors now discover their PCDataBuffers
-field structurally. Compound frontend draw records can place this pointer at
-different descriptor words, so it is no longer selected from a profile-name map.
-Frontend vertex-count and primitive-count fields are recorded directly from the
-descriptor. This removes the `FRONTEND_COLOR` topology-rebuild KeyError and lets
-the generic relocation path operate on frontend stream growth.
+## Package collections
 
-Frontend colour streams remain BGRA byte streams and are rebuilt alongside
-positions and indices.
+NBA Live 06-style package:
 
+```text
+bbd
+bbd_trans
+bbd_refl
+```
 
-## 0.7.0-alpha.8 outer serializer discovery
+NBA Live 2005 additionally uses:
 
-Topology rebuilding now locates each Geometry export's outer relocation serializer
-from the type-1 EBO chunk that actually contains that Geometry object. Frontend
-EBOs commonly store successive Geometry exports in separate phase-0 chunks, so
-the older backboard-derived method of chaining from the previous PCData end was
-invalid for files such as score.ebo.
+```text
+bbd_shad
+```
 
-A synthetic frontend topology-growth regression (21 -> 24 vertices, 11 -> 12
-triangles) now rebuilds and reparses successfully.
+The exporter generates the corresponding EBO/FSH package using the selected game profile.
 
+## Rigid weight groups
 
-## 0.7.0-alpha.8 frontend strip/color probe
+The verified backboard rigid groups are:
 
-Frontend additive topology now joins adjacent new triangles into compact triangle-strip
-runs before bridging them to the original EA strip. This avoids the backboard-oriented
-five-index bridge for every added face. Vertex-color extraction was also corrected so
-RebuiltBatch keeps RGBA and the EBO writer performs the single required BGRA conversion.
+```text
+Support = bone 1
+Board / shot clock = bone 2
+Rim = bone 3
+```
 
+The tool can create, assign, transfer, and validate these groups.
 
-## 0.7.0-alpha.8 frontend topology encoding
+## Shot-clock materials
 
-The alpha.6 compact append path could be bypassed when Blender re-ordered or
-re-oriented imported triangles, causing fallback to the older per-triangle
-backboard strip builder. Frontend topology changes now always rebuild all
-triangles into compact connected strip runs. Fixed-topology frontend exports
-continue preserving the original EA strip byte-for-byte.
+Use the semantic `NBAShotClock_*` labels shown earlier. The tool validates the six required channels and exports their native indices/runtime data.
 
+## ScrollTextureDim
 
-## 0.7.0-alpha.8 — Morph groundwork
+Backboard materials may explicitly use the readable runtime form:
 
-Adds `morph_probe.py`, a read-only structural probe for the next generalized
-morph workflow. It accepts an arbitrary base LOD EBO plus a player morph EBO,
-uses the existing generic Geometry parser for the base, inventories Morph
-exports, and locates known MorphStreamHeader records without hard-coding a
-year, LOD, player name, or vertex count.
+```text
+odrn [ScrollTextureDim]
+```
 
-Target workflow under implementation:
-1. Load base_lodB/C/D EBO.
-2. Load a matching player/body morph EBO.
-3. Decode logical morph streams and map them onto rendered Geometry vertices.
-4. Edit the displayed morphed mesh in Blender.
-5. Collapse edited render copies back to logical morph vertices.
-6. Rewrite the original morph EBO while leaving the base EBO unchanged.
+which exports through `gScrollTextureDim_RMRuntime` instead of being forced through the ordinary backboard skin runtime.
 
-The older head editor remains intact in this alpha; the generalized body-morph
-UI is not enabled until the render-to-logical mapping and sparse stream writer
-validate across the supplied 2005/2006/2008 corpus.
+## Transform-selector diagnostics
 
+Specialized backboard descriptors may contain a per-vertex local-palette selector stream. When detected, the importer exposes:
 
-## 0.7.0-alpha.10 — Named morph target pairing
+```text
+eagl_transform_selector
+eagl_palette_size
+```
 
-The morph layer now inventories every `Morph` export in the selected partial
-morph EBO and maps `<target>_morphs` to Geometry `<target>` in the selected
-`base_lodX.ebo`. Missing targets are intentionally left as unchanged base
-geometry.
+The **Visualize Transform Selectors** operator creates a temporary diagnostic color layer so selector groups can be inspected in the viewport.
 
-Examples include `BasePlyr_morphs -> BasePlyr`, `headAShape_morphs ->
-headAShape`, `jerseyShape_morphs -> jerseyShape`, and `shortsShape_morphs ->
-shortsShape`.
+Selector-aware rebuild paths validate selector count/range and reject structurally unsafe data rather than writing a likely crashing EBO.
 
-This alpha keeps the proven BasePlyr editor/export path active while exposing
-the complete target inventory needed to bind the remaining targets to their
-individual MorphStreamHeaders and EA render-to-logical mappings. It does not
-silently apply an unmatched stream to BasePlyr.
+---
 
+# 6. Net EBO
 
-## 0.7.0-alpha.13 — EA per-batch morph mappings
+The dedicated net workflow targets the verified NBA Live 06 net profile:
 
-BasePlyr no longer relies on position deduplication when the shipped base EBO
-provides EA's mapping records. The mapping representation can cover an entire
-Geometry target (such as 734->573 head shapes) or individual render batches.
+```text
+Geometry: netShape
+TextureName: tnet
+RMS: gNbaBackboardSkin_RMRuntime
+```
 
-Confirmed examples:
-- 2005 BasePlyr: 144 + 506 render vertices -> 592 logical vertices.
-- 2006 BasePlyr: 144 + 144 + 583 -> 798 logical vertices.
-- 2008 BasePlyr: 144 + 144 + 578 -> 798 logical vertices.
+Tools include:
 
-The per-batch tables collectively cover every logical index exactly once
-(allowing expected render duplicates). The importer reports
-`APPLIED [EA_BATCH_TABLES]` when this authoritative path is used.
+- recover stock NBA Live 06 net weights;
+- create net weight groups;
+- assign Top / Upper / Body / Bottom groups;
+- transfer and validate weights;
+- adjust net width and length;
+- export a new `netShape` EBO.
 
+See `Net_Models_Documentation_End_User.md` for the complete workflow.
 
-## 0.7.0-alpha.15 — Sparse morph repacking
+---
 
-Fixed-topology export can now move a coordinate that was omitted by the source
-sparse morph. The writer reassigns EA's existing explicitly-stored zero slots,
-rebuilds the sparse instruction mask, and rewrites it in place while preserving
-the original MorphData allocation. No EBO relocation is required for ordinary
-vertex edits that fit the source stream's fixed sparse capacity.
+# 7. Player / Coach Morph EBO
 
-Regression-tested by deliberately editing omitted BasePlyr components in the
-supplied 2005 Oliver Miller, 2005 skinny, and 2008 Badavis morphs. All rendered
-copies belonging to the edited logical vertex were moved together, then the
-morph was exported and re-imported; all three round trips reproduced the edit.
+The **Player / Coach Morph EBO** panel uses a base/source workflow:
 
+```text
+Load Base EBO
+Load Morph EBO
+Export Morph EBO
+Reset All to Base
+```
 
-## Xbox VIV Import (Experimental, Import Only)
+The selected base EBO is supplied by the user; base files are not bundled into the add-on.
 
-The Blender addon can import Xbox EA Sports arena assets directly from a
-`.viv`/BIGF archive. This path is intentionally **import only**; it does not
-export or repack Xbox EBO/XSH data.
+Direct vertex editing is supported only within the structural rules of the loaded morph format. Keep topology and vertex order unchanged unless the dedicated documentation explicitly says otherwise.
 
-In the **NBA Live > Xbox Import** panel choose **Import Xbox VIV**, then select:
+The panel tracks whether Geometry is modified relative to the source morph and whether the Blender mesh has been edited relative to the loaded state.
 
-- **Stadium (std)** to import the archive's `*std.ebo`
-- **Court (crt)** to import the archive's `*crt.ebo`
-- **Stadium + Court** to import both
+See `Player_Body_Models_Documentation_End_User.md` for model-specific guidance.
 
-The importer currently preserves/imports:
+---
 
-- Geometry object names
-- Material groups
-- Triangle-strip stadium/court geometry
-- Xbox court-line geometry as Blender edges
-- UV coordinates
-- BGRA vertex colors
-- RMS runtime labels
-- XSH texture names and automatic Blender material assignment
-- DXT1/DXT3/DXT5 Xbox textures
-- Xbox swizzled P8 textures with BGRA palettes
+# 8. FBX interchange
 
-Xbox VIV members are RefPack-decoded in memory. Extracted PNG files are placed
-beside the VIV under `nba_live_xbox_textures/<viv>/<asset>/`.
+The Environment panel includes NBA Live-specific FBX import/export helpers so compatible environment geometry can be moved through an FBX workflow while retaining the metadata required by the tool where supported.
 
-Current validation samples:
+Use the EBO importer/exporter for final game-file generation; FBX is an interchange step rather than a replacement for EBO metadata.
 
-- NBA Live Xbox: Atlanta `atla_xb.viv`
-- NCAA March Madness 06 Xbox: `scal.viv`
+---
 
-The same importer handles both tested games because they use the same EBO v17 /
-RMS-family architecture.
+# 9. Xbox Import
 
-Some unusual XSH formats outside the tested DXT and P8 cases may currently
-fall back to placeholder textures. Such a texture does not prevent the model
-from importing.
+The Xbox importer accepts supported EA Sports `.viv` / `.big` archives and can discover compatible Xbox arena assets automatically.
 
+It can import model geometry, UVs, vertex colors, RMS/material identity, and supported XSH textures.
 
-### v1.5.2 Xbox import notes
+The imported collections are marked as Xbox/import-only. There is no Xbox EBO/XSH export path in this release.
 
-Xbox import now supports:
+---
 
-- `*std.ebo`
-- `*std_trans.ebo`
-- `*crt.ebo`
-- `*bbd.ebo`
-- `*bbd_trans.ebo`
+# 10. Standalone FSH Tool
 
-The court importer intentionally ignores Xbox descriptor-type-2 source line
-records. The corresponding rendered `*ShapeGeo` geometry is already present
-as ordinary type-6 geometry; importing both caused duplicate black line
-"spider web" geometry in Blender.
+The repository also contains `fsh_tool.py`, which can run outside Blender.
 
-Backboard imports support the tested Xbox normal-bearing stream layout
-(position + UV + normal + skin/auxiliary data + triangle-strip indices).
-Xbox export remains intentionally unsupported.
+It supports:
+
+```text
+Extract FSH
+Rebuild FSH
+Create FSH from PNG folders
+```
+
+CLI examples:
+
+```bash
+python fsh_tool.py extract a.fsh -o extracted
+python fsh_tool.py rebuild a.fsh -t extracted -o rebuilt
+python fsh_tool.py rebuild a.fsh -t extracted -o rebuilt --mip32 0009,0000
+python fsh_tool.py create textures -o output
+python fsh_tool.py create textures -o output --mip32 0009,0000
+```
+
+In the v1.5.7 repository snapshot, the standalone tool exposes selective mip-to-32 names. The Blender panels additionally expose the global **Mip all textures to 32** checkbox.
+
+---
+
+# Detailed documentation
+
+Use the model-specific guides for complete workflows:
+
+- `Stadium_Models_Documentation.md`
+- `Court_Models_Documentation_End_User.md`
+- `Backboard_Models_Documentation_End_User.md`
+- `Net_Models_Documentation_End_User.md`
+- `Player_Body_Models_Documentation_End_User.md`
+
+These documents cover model structure, required collections/materials, workflow details, and known limitations in more depth than this README.
+
+---
+
+# Current limitations
+
+- Xbox support is import-only.
+- Unsupported or unfamiliar EBO/RMS layouts may be rejected instead of being guessed.
+- Specialized model families must preserve required structural metadata; not every arbitrary Blender topology can be exported safely.
+- Player accessory import/export is not part of the current release.
+- Indexed/paletted FSH formats that are not explicitly supported are rejected.
+- The bundled standalone FSH tool in this repository snapshot does not expose the Blender-side global mip-all checkbox.
+- Runtime-specific game behavior should still be validated in-game after every major asset change.
+
+---
+
+# Recommended testing sequence
+
+For an unfamiliar asset or a new workflow:
+
+1. Import an untouched original file.
+2. Export it without editing.
+3. Verify it loads in-game.
+4. Make one small UV/material change and test again.
+5. Make one small geometry change and test again.
+6. Only then proceed to larger topology/material/texture changes.
+
+When reporting a failure, keep:
+
+- the original EBO;
+- the exported EBO;
+- related main / `_vram` / reflection / dorna FSH files;
+- the `.blend` file;
+- exact Blender material names;
+- the game/version being tested;
+- the complete Blender traceback or in-game crash address when available.
+
+---
+
+# Changelog
+
+## v1.5.7
+
+- Added native variable-length FSH mip-chain generation.
+- Added alpha-aware 2x downsampling for transparent textures.
+- Added **Mip all textures to 32** and selective **Mip to 32 TextureNames** controls to Blender environment, stadium/court, and backboard workflows.
+- Existing rebuilt textures preserve their native mip count unless explicitly overridden.
+- DXT1, DXT5, and ARGB1555 can retain their existing format during supported rebuilds.
+- Fixed standalone native PNG row orientation so PNG scanlines are not vertically flipped unnecessarily.
+- `odrn` is now forced into the main `xxxxstd.fsh` during native stadium package creation.
+- Native stadium package creation now generates `xxxxdorna.fsh` containing only `odrn` when that texture exists.
+
+## v1.5.6
+
+- Added the full 69-channel jumbotron material generator.
+- Added shared `jumbo` atlas retargeting while preserving distinct jumbotron RMS/runtime bindings.
+- Added cleanup of superseded per-channel jumbotron texture names during supported FSH rebuilds.
+- Added semantic `NBAShotClock_*` backboard shot-clock names.
+- Expanded jumbotron RMS coverage to scores, clocks, period, timeouts, team fouls, and active-five player number/points/fouls channels.
+- Added Xbox VIV/EBO/XSH arena import support.
+- Added/expanded FBX environment interchange.
+- Added updated stadium, court, backboard, net, and player/body end-user documentation.
+
+---
+
+# License / distribution
+
+Follow the license included with the project/repository. Do not redistribute copyrighted EA game assets with the tool.
