@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import tempfile
 
 import bpy
-from bpy.props import StringProperty
+from bpy.props import CollectionProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper, ExportHelper
 
 from . import player_morph_core
@@ -22,6 +24,9 @@ SOURCE_CODEC="nba_live_player_morph_source_codec"
 LOADED_MORPH_POSITION_ATTR="nba_live_loaded_morph_position"
 MORPH_MAPPING="nba_live_player_morph_mapping_available"
 SOURCE_MORPH_PRESENT="nba_live_player_morph_source_present"
+BATCH_MARKER="nba_live_player_morph_batch_object"
+BATCH_SOURCE="nba_live_player_morph_batch_source"
+BATCH_ROOT="NBA Morph Batch"
 
 
 def _game_to_blender(position):
@@ -171,6 +176,74 @@ def _create_object(display,collection,source_path):
     return obj
 
 
+def _batch_collections(context):
+    root=context.scene.collection.children.get(BATCH_ROOT)
+    return [] if root is None else [c for c in root.children if c.get(BATCH_SOURCE)]
+
+
+def _batch_objects(collection):
+    return [obj for obj in collection.objects if obj.type=='MESH' and obj.get(BATCH_MARKER)]
+
+
+def _clear_batch(context):
+    for col in _batch_collections(context):
+        for obj in list(col.objects):
+            bpy.data.objects.remove(obj,do_unlink=True)
+        bpy.data.collections.remove(col,do_unlink=True)
+    context.scene.nba_live_player_morph_batch_active=""
+
+
+def _show_batch(context,source):
+    first=None
+    for obj in _morph_objects(context):
+        obj.hide_set(True)
+        obj.select_set(False)
+    for col in _batch_collections(context):
+        visible=col.get(BATCH_SOURCE)==source
+        for obj in _batch_objects(col):
+            obj.hide_set(not visible)
+            obj.select_set(visible)
+            if visible and first is None:
+                first=obj
+    context.view_layer.objects.active=first
+    context.scene.nba_live_player_morph_batch_active=source
+
+
+def _show_single(context):
+    for col in _batch_collections(context):
+        for obj in _batch_objects(col):
+            obj.hide_set(True)
+            obj.select_set(False)
+    for obj in _morph_objects(context):
+        obj.hide_set(False)
+    context.scene.nba_live_player_morph_batch_active=""
+
+
+def _batch_deltas(collection,bases):
+    deltas={}
+    max_spread=0.0
+    for obj in _batch_objects(collection):
+        geometry=str(obj[GEOMETRY_PROP])
+        status=_object_edit_status(obj)
+        if status=="TOPOLOGY CHANGED":
+            raise player_morph_core.PlayerMorphError(
+                f"{collection.name}/{geometry}: topology changed; restore its original vertex count/order."
+            )
+        if status!="EDITED":
+            continue
+        base=bases.get(geometry)
+        if base is None or not obj.get(SOURCE_HAS_COORD):
+            raise player_morph_core.PlayerMorphError(
+                f"{collection.name}/{geometry}: edited target has no supported coordinate morph."
+            )
+        delta,spread=player_morph_core.logical_delta_from_edited(
+            base,[tuple(v.co) for v in obj.data.vertices]
+        )
+        deltas[geometry]=delta
+        max_spread=max(max_spread,spread)
+    return deltas,max_spread
+
+
 
 class NBA_OT_player_morph_load_base(bpy.types.Operator,ImportHelper):
     bl_idname="nba_live.player_morph_load_base"
@@ -183,6 +256,8 @@ class NBA_OT_player_morph_load_base(bpy.types.Operator,ImportHelper):
     def execute(self,context):
         try:
             displays=player_morph_core.load_all_base_geometry(self.filepath)
+            if context.scene.nba_live_player_morph_base != str(Path(self.filepath).resolve()):
+                _clear_batch(context)
             _clear_old_objects(context)
             col=_ensure_collection(context)
 
@@ -198,6 +273,7 @@ class NBA_OT_player_morph_load_base(bpy.types.Operator,ImportHelper):
             for o in created:
                 o.select_set(True)
             context.view_layer.objects.active=active
+            _show_single(context)
 
         except (OSError,ValueError,player_morph_core.PlayerMorphError) as exc:
             self.report({'ERROR'},str(exc))
@@ -208,6 +284,72 @@ class NBA_OT_player_morph_load_base(bpy.types.Operator,ImportHelper):
             f"Loaded {len(created)} Geometry object(s) from "
             f"{Path(self.filepath).name}."
         )
+        return {'FINISHED'}
+
+
+class NBA_OT_player_morph_export_base(bpy.types.Operator,ExportHelper):
+    bl_idname="nba_live.player_morph_export_base"
+    bl_label="Export Base EBO"
+    bl_description="Save edited base XYZ positions without rebuilding skinning, mappings or materials"
+    bl_options={'REGISTER'}
+    filename_ext=".ebo"
+    filter_glob:StringProperty(default="*.ebo",options={'HIDDEN'})
+
+    def invoke(self,context,event):
+        source=context.scene.nba_live_player_morph_base
+        if source:
+            path=Path(source)
+            self.filepath=str(path.with_name(path.stem+"_edit.ebo"))
+        return super().invoke(context,event)
+
+    def execute(self,context):
+        source=context.scene.nba_live_player_morph_base
+        if not source:
+            self.report({'ERROR'},"Load a Base EBO first.")
+            return {'CANCELLED'}
+        try:
+            displays={d.geometry_name:d for d in
+                      player_morph_core.load_all_base_geometry(source)}
+            edited={}
+            for obj in _morph_objects(context):
+                geometry=str(obj.get(GEOMETRY_PROP,obj.name))
+                if str(Path(obj.get(SOURCE_BASE,"")).resolve())!=str(Path(source).resolve()):
+                    raise player_morph_core.PlayerMorphError(
+                        f"{geometry}: source base changed; reload the Base EBO."
+                    )
+                display=displays.get(geometry)
+                if display is None:
+                    raise player_morph_core.PlayerMorphError(
+                        f"{geometry}: missing from the current Base EBO."
+                    )
+                if len(obj.data.vertices)!=display.rendered_vertex_count or \
+                   tuple(tuple(p.vertices) for p in obj.data.polygons)!=display.faces:
+                    raise player_morph_core.PlayerMorphError(
+                        f"{geometry}: topology or vertex order changed; reload the Base EBO."
+                    )
+                if _read_loaded_morph_attribute(obj.data) is not None:
+                    raise player_morph_core.PlayerMorphError(
+                        "Reset Morph before exporting the base; otherwise the morph would be baked into it."
+                    )
+                status=_object_edit_status(obj)
+                if status=="TOPOLOGY CHANGED":
+                    raise player_morph_core.PlayerMorphError(
+                        f"{geometry}: vertex count changed; reload the Base EBO."
+                    )
+                if status!="EDITED":
+                    continue
+                if not bool(obj.get(MORPH_MAPPING,False)):
+                    raise player_morph_core.PlayerMorphError(
+                        f"{geometry}: base-only Geometry lacks a verified morph mapping; export stopped."
+                    )
+                edited[geometry]=[(float(v.co.x),float(v.co.z),-float(v.co.y))
+                                  for v in obj.data.vertices]
+            result=player_morph_core.export_base_positions(source,self.filepath,edited)
+        except (OSError,ValueError,player_morph_core.PlayerMorphError) as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+        self.report({'INFO'},
+                    f"Saved {Path(self.filepath).name}: {len(result['changed'])} base Geometry positions edited.")
         return {'FINISHED'}
 
 
@@ -293,6 +435,7 @@ class NBA_OT_player_morph_load_morph(bpy.types.Operator,ImportHelper):
                 applied.append(geometry)
 
             context.scene.nba_live_player_morph_source=str(Path(self.filepath).resolve())
+            _show_single(context)
 
         except (OSError,ValueError,player_morph_core.PlayerMorphError) as exc:
             self.report({'ERROR'},str(exc))
@@ -436,10 +579,197 @@ class NBA_OT_player_morph_reset(bpy.types.Operator):
                 obj[SOURCE_MORPH_PRESENT]=False
             context.scene.nba_live_player_morph_source=""
             context.scene.nba_live_player_morph_last_export=""
+            _show_single(context)
         except player_morph_core.PlayerMorphError as exc:
             self.report({'ERROR'},str(exc))
             return {'CANCELLED'}
         self.report({'INFO'},f"Restored {len(objs)} object(s) to base.")
+        return {'FINISHED'}
+
+
+class NBA_OT_player_morph_load_batch(bpy.types.Operator,ImportHelper):
+    bl_idname="nba_live.player_morph_load_batch"
+    bl_label="Load Multiple Morph EBOs"
+    bl_description="Select several morph EBOs; create independent editable objects for each source file"
+    bl_options={'REGISTER','UNDO'}
+    filename_ext=".ebo"
+    filter_glob:StringProperty(default="*.ebo",options={'HIDDEN'})
+    files:CollectionProperty(type=bpy.types.OperatorFileListElement)
+    directory:StringProperty(subtype='DIR_PATH')
+
+    def execute(self,context):
+        base_path=context.scene.nba_live_player_morph_base
+        if not base_path:
+            self.report({'ERROR'},"Load Base EBO first.")
+            return {'CANCELLED'}
+        paths=[Path(self.directory,item.name).resolve() for item in self.files]
+        if not paths and self.filepath:
+            paths=[Path(self.filepath).resolve()]
+        paths=list(dict.fromkeys(paths))
+        if not paths:
+            self.report({'ERROR'},"Select at least one morph EBO.")
+            return {'CANCELLED'}
+
+        try:
+            displays=player_morph_core.load_all_base_geometry(base_path)
+            # Decode everything before removing any previously loaded batch.
+            prepared=[]
+            for path in paths:
+                data=path.read_bytes()
+                if data[:4]!=b"EBO\0":
+                    raise player_morph_core.PlayerMorphError(f"{path.name}: not an EBO file.")
+                entries=[]
+                for display in displays:
+                    base=display.morph_base
+                    if base is None:
+                        continue
+                    delta,info=player_morph_core.decode_morph_geometry(
+                        data,display.geometry_name,base.logical_vertex_count
+                    )
+                    if delta is not None:
+                        positions=player_morph_core.morphed_render_positions(base,delta)
+                        if len(positions)!=len(display.positions):
+                            raise player_morph_core.PlayerMorphError(
+                                f"{path.name}/{display.geometry_name}: rendered vertex count changed."
+                            )
+                        entries.append((display,positions,info))
+                prepared.append((path,entries))
+
+            root=context.scene.collection.children.get(BATCH_ROOT)
+            if root is None:
+                root=bpy.data.collections.new(BATCH_ROOT)
+                context.scene.collection.children.link(root)
+            _clear_batch(context)
+
+            for path,entries in prepared:
+                col=bpy.data.collections.new(path.name)
+                root.children.link(col)
+                col[BATCH_SOURCE]=str(path)
+                for display,positions,info in entries:
+                    obj=_create_object(display,col,base_path)
+                    obj[MARKER]=False  # Keep the single-file workflow independent.
+                    obj[BATCH_MARKER]=True
+                    obj[SOURCE_MORPH]=str(path)
+                    obj[SOURCE_HAS_COORD]=True
+                    obj[SOURCE_CODEC]=str(info["codec"])
+                    obj[SOURCE_MORPH_PRESENT]=True
+                    for vertex,position in zip(obj.data.vertices,positions):
+                        vertex.co=_game_to_blender(position)
+                    obj.data.update()
+                    _write_loaded_morph_attribute(obj.data)
+            _show_batch(context,str(prepared[0][0]))
+        except (OSError,ValueError,player_morph_core.PlayerMorphError) as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+
+        count=sum(len(entries) for _path,entries in prepared)
+        no_coords=sum(not entries for _path,entries in prepared)
+        message=f"Loaded {len(prepared)} morph EBO(s), {count} editable Geometry object(s)."
+        if no_coords:
+            self.report({'WARNING'},message+f" {no_coords} file(s) have no supported coord targets.")
+        else:
+            self.report({'INFO'},message)
+        return {'FINISHED'}
+
+
+class NBA_OT_player_morph_select_batch(bpy.types.Operator):
+    bl_idname="nba_live.player_morph_select_batch"
+    bl_label="Show Morph File"
+    bl_description="Show this morph file's objects and hide the other imported morphs"
+    bl_options={'REGISTER','UNDO'}
+    source:StringProperty()
+
+    def execute(self,context):
+        if not any(col.get(BATCH_SOURCE)==self.source for col in _batch_collections(context)):
+            self.report({'ERROR'},"Morph file is no longer loaded.")
+            return {'CANCELLED'}
+        _show_batch(context,self.source)
+        return {'FINISHED'}
+
+
+class NBA_OT_player_morph_show_single(bpy.types.Operator):
+    bl_idname="nba_live.player_morph_show_single"
+    bl_label="Show Base / Single Morph"
+    bl_description="Show the base or single-file morph and hide all batch body morphs"
+    bl_options={'REGISTER','UNDO'}
+
+    def execute(self,context):
+        _show_single(context)
+        return {'FINISHED'}
+
+
+class NBA_OT_player_morph_export_batch(bpy.types.Operator,ImportHelper):
+    bl_idname="nba_live.player_morph_export_batch"
+    bl_label="Export Multiple Morph EBOs"
+    bl_description="Write one EBO per source file into an output folder, preserving unrelated source data"
+    bl_options={'REGISTER'}
+    filter_glob:StringProperty(default="*",options={'HIDDEN'})
+    directory:StringProperty(subtype='DIR_PATH')
+
+    def invoke(self,context,event):
+        collections=_batch_collections(context)
+        if collections:
+            self.directory=str(Path(collections[0][BATCH_SOURCE]).parent/"edited")
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self,context):
+        collections=_batch_collections(context)
+        if not collections:
+            self.report({'ERROR'},"Load multiple Morph EBOs first.")
+            return {'CANCELLED'}
+        destination=Path(self.directory).resolve()
+        if not self.directory:
+            self.report({'ERROR'},"Choose an output folder.")
+            return {'CANCELLED'}
+
+        try:
+            base_path=context.scene.nba_live_player_morph_base
+            if not base_path:
+                raise player_morph_core.PlayerMorphError("Base EBO path is missing.")
+            bases={b.geometry_name:b for b in player_morph_core.load_morphable_bases(base_path)}
+            jobs=[]
+            seen=set()
+            max_spread=0.0
+            for col in collections:
+                source=Path(col[BATCH_SOURCE]).resolve()
+                output=destination/source.name
+                if output==source:
+                    raise player_morph_core.PlayerMorphError(
+                        f"Output would overwrite {source.name}. Choose a different folder."
+                    )
+                if output in seen:
+                    raise player_morph_core.PlayerMorphError(
+                        f"Two source files are named {source.name}; use distinct filenames."
+                    )
+                seen.add(output)
+                deltas,spread=_batch_deltas(col,bases)
+                max_spread=max(max_spread,spread)
+                jobs.append((source,output,deltas))
+
+            destination.mkdir(parents=True,exist_ok=True)
+            # Build and verify every file before replacing any prior batch outputs.
+            with tempfile.TemporaryDirectory(prefix=".morph_stage_",dir=destination) as temp:
+                results=[]
+                for source,output,deltas in jobs:
+                    stage=Path(temp)/output.name
+                    result=player_morph_core.export_multi_morph(source,stage,deltas)
+                    results.append((stage,output,result))
+                for stage,output,_result in results:
+                    os.replace(stage,output)
+        except (OSError,ValueError,player_morph_core.PlayerMorphError) as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+
+        changed=sum(len(result["changed"]) for _stage,_out,result in results)
+        context.scene.nba_live_player_morph_last_export=(
+            f"Batch: {len(results)} EBO(s), {changed} edited coord stream(s) -> {destination}"
+        )
+        message=f"Exported {len(results)} EBO(s), {changed} edited coord stream(s)."
+        if max_spread>0.001:
+            self.report({'WARNING'},message+f" UV-seam delta spread up to {max_spread:.6f}.")
+        else:
+            self.report({'INFO'},message)
         return {'FINISHED'}
 
 
@@ -459,6 +789,7 @@ class NBA_PT_player_morph(bpy.types.Panel):
         base.label(text="Base Model")
         base.operator(NBA_OT_player_morph_load_base.bl_idname,icon='FILE_FOLDER')
         if objs:
+            base.operator(NBA_OT_player_morph_export_base.bl_idname,icon='EXPORT')
             morphable=sum(1 for o in objs if bool(o.get(MORPH_MAPPING,False)))
             base.label(text=f"Geometry: {len(objs)} total / {morphable} mapped")
             for obj in objs[:14]:
@@ -493,6 +824,28 @@ class NBA_PT_player_morph(bpy.types.Panel):
             for obj in objs:
                 edits.label(text=f"{obj.name}: {_object_edit_status(obj)}")
 
+        batch=layout.box()
+        batch.label(text="Multiple Morph EBOs")
+        batch.operator(NBA_OT_player_morph_load_batch.bl_idname,icon='FILE_FOLDER')
+        groups=_batch_collections(context)
+        if groups:
+            batch.label(text=f"{len(groups)} source files; click to show one:")
+            batch.operator(NBA_OT_player_morph_show_single.bl_idname,text="Show Base / Single Morph")
+            active=context.scene.nba_live_player_morph_batch_active
+            for col in groups:
+                source=col[BATCH_SOURCE]
+                row=batch.row()
+                op=row.operator(
+                    NBA_OT_player_morph_select_batch.bl_idname,
+                    text=f"{Path(source).name} ({len(_batch_objects(col))} editable)",
+                    depress=(source==active),
+                )
+                op.source=source
+                if source==active:
+                    for obj in _batch_objects(col):
+                        batch.label(text=f"  {obj.get(GEOMETRY_PROP,obj.name)}: {_object_edit_status(obj)}")
+            batch.operator(NBA_OT_player_morph_export_batch.bl_idname,icon='EXPORT')
+
         export_summary=getattr(context.scene,"nba_live_player_morph_last_export","")
         if export_summary:
             summary=layout.box()
@@ -509,9 +862,14 @@ class NBA_PT_player_morph(bpy.types.Panel):
 
 CLASSES=(
     NBA_OT_player_morph_load_base,
+    NBA_OT_player_morph_export_base,
     NBA_OT_player_morph_load_morph,
     NBA_OT_player_morph_export,
     NBA_OT_player_morph_reset,
+    NBA_OT_player_morph_load_batch,
+    NBA_OT_player_morph_select_batch,
+    NBA_OT_player_morph_show_single,
+    NBA_OT_player_morph_export_batch,
     NBA_PT_player_morph,
 )
 
@@ -526,6 +884,9 @@ def register():
     bpy.types.Scene.nba_live_player_morph_last_export=StringProperty(
         name="Player Morph Last Export",default=""
     )
+    bpy.types.Scene.nba_live_player_morph_batch_active=StringProperty(
+        name="Player Morph Batch Active Source",default=""
+    )
     for cls in CLASSES:
         bpy.utils.register_class(cls)
 
@@ -537,6 +898,7 @@ def unregister():
         "nba_live_player_morph_base",
         "nba_live_player_morph_source",
         "nba_live_player_morph_last_export",
+        "nba_live_player_morph_batch_active",
     ):
         if hasattr(bpy.types.Scene,name):
             delattr(bpy.types.Scene,name)

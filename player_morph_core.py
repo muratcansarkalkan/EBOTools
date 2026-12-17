@@ -7,7 +7,8 @@ v1.3.0-alpha milestone:
 - reset to untouched base before every morph
 - apply morph coordinates in-place to the same Blender mesh
 
-Export is intentionally not enabled yet.
+Base Geometry position export is supported for imported player models with
+stable vertex order; morph EBO export is handled separately below.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from pathlib import Path
 import struct
 
 import numpy as np
+
+from . import ebo_generic
 
 
 class PlayerMorphError(ValueError):
@@ -959,6 +962,75 @@ def _material_compiled_streams(data: bytes, per_vars: int):
         "index_count":idx_size//2,
         "rendered_count":rendered_count,
     }
+
+
+def export_base_positions(source_path: str | Path, output_path: str | Path,
+                          edited_positions: dict[str, np.ndarray]):
+    """Patch rendered XYZ buffers in an existing player base EBO, in place.
+
+    The serialized chunk layout, vertex order, skin weights, mappings, UVs,
+    normals, materials and exports retain their original bytes. Geometry not
+    explicitly supplied remains byte-for-byte unchanged.
+    """
+    source_path=Path(source_path)
+    output_path=Path(output_path)
+    if source_path.resolve()==output_path.resolve():
+        raise PlayerMorphError("Choose a different output path; keep the source base EBO.")
+    source=source_path.read_bytes()
+    parsed=ebo_generic.parse_ebo(source)
+    if ebo_generic.rebuild_container_exact(parsed)!=source:
+        raise PlayerMorphError("Base EBO does not round-trip exactly; export stopped.")
+    exports={name:offset for name,offset,_chunk in _geometry_exports(source)}
+    if not edited_positions:
+        raise PlayerMorphError("No base Geometry positions were edited.")
+    patched=bytearray(source)
+    spans=[]
+    changed=[]
+    for name,positions in edited_positions.items():
+        if name not in exports:
+            raise PlayerMorphError(f"{name}: Geometry export is missing from the source EBO.")
+        target=np.asarray(positions,dtype=np.float32)
+        if target.ndim!=2 or target.shape[1]!=3 or not np.isfinite(target).all():
+            raise PlayerMorphError(f"{name}: expected finite XYZ per rendered vertex.")
+        materials=_geometry_materials(source,exports[name])
+        streams=[_material_compiled_streams(source,per_vars)
+                 for _i,_mo,per_vars in materials]
+        if not streams or any(s is None for s in streams):
+            raise PlayerMorphError(f"{name}: incomplete or unsupported position streams.")
+        count=sum(s["rendered_count"] for s in streams)
+        if count!=len(target):
+            raise PlayerMorphError(f"{name}: rendered vertex count changed ({len(target)} vs {count}).")
+        start=0
+        for stream in streams:
+            size=stream["rendered_count"]
+            ptr=stream["position_ptr"]
+            end=ptr+size*12
+            if any(ptr < hi and lo < end for lo,hi in spans):
+                raise PlayerMorphError(f"{name}: position buffer overlaps another edited Geometry.")
+            spans.append((ptr,end))
+            patched[ptr:end]=np.asarray(target[start:start+size],dtype="<f4").tobytes()
+            start+=size
+        changed.append(name)
+    result=bytes(patched)
+    check=ebo_generic.parse_ebo(result)
+    if ebo_generic.rebuild_container_exact(check)!=result:
+        raise PlayerMorphError("Edited base EBO failed exact structural round-trip.")
+    for name in changed:
+        gdo=next(off for n,off,_chunk in _geometry_exports(result) if n==name)
+        decoded=[]
+        for _i,_mo,per_vars in _geometry_materials(result,gdo):
+            s=_material_compiled_streams(result,per_vars)
+            if s is None:
+                raise PlayerMorphError(f"{name}: position stream failed re-import.")
+            decoded.append(np.frombuffer(result,dtype="<f4",
+                                         count=s["rendered_count"]*3,
+                                         offset=s["position_ptr"]).reshape(-1,3))
+        if not np.array_equal(np.concatenate(decoded),
+                              np.asarray(edited_positions[name],dtype="<f4")):
+            raise PlayerMorphError(f"{name}: exported positions failed re-import.")
+    output_path.parent.mkdir(parents=True,exist_ok=True)
+    output_path.write_bytes(result)
+    return {"changed":tuple(changed),"size":len(result),"position_spans":tuple(spans)}
 
 
 def load_morphable_bases(path: str | Path):

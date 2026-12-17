@@ -562,22 +562,21 @@ See `Net_Models_Documentation_End_User.md` for the complete workflow.
 
 # 7. Player / Coach Morph EBO
 
-The **Player / Coach Morph EBO** panel uses a base/source workflow:
+The **Player / Coach Morph EBO** panel uses a user-supplied, compatible base EBO and existing morph EBO templates. Base files are not bundled. Load a base with **Load Base EBO**, then use **Load Morph EBO** to apply matching coordinate morphs. Loading another morph resets the single-file objects to the base first, so export or save your edits before switching.
 
-```text
-Load Base EBO
-Load Morph EBO
-Export Morph EBO
-Reset All to Base
-```
+The panel shows rendered and mapped logical vertex counts. Geometry without a verified mapping is displayed as **visual/base only**; its morph data is preserved, not made editable. **Source Morph Contents** describes the source; **Current Blender Edits** compares the mesh with its loaded state. **Reset All to Base** restores base positions.
 
-The selected base EBO is supplied by the user; base files are not bundled into the add-on.
+Edit vertex positions without changing topology or vertex order. **Export Morph EBO** uses the loaded morph as a template and writes only edited, mapped Geometry with an existing supported coordinate stream. Unedited streams, unsupported or unmapped targets, and unrelated data remain from the template; the tool does not create a missing coordinate stream. Duplicate rendered vertices sharing a logical vertex are averaged on export; a warning reports substantial disagreement at seams.
 
-Direct vertex editing is supported only within the structural rules of the loaded morph format. Keep topology and vertex order unchanged unless the dedicated documentation explicitly says otherwise.
+**Export Base EBO** saves edited positions for mapped base Geometry while preserving skinning, mappings and materials. Reset a loaded morph first to avoid baking it into the base. Base-only Geometry without a verified mapping cannot be exported with position edits, and base export checks the original topology.
 
-The panel tracks whether Geometry is modified relative to the source morph and whether the Blender mesh has been edited relative to the loaded state.
+## Multiple morph files
 
-See `Player_Body_Models_Documentation_End_User.md` for model-specific guidance.
+After loading a base, choose **Load Multiple Morph EBOs** and select files. Each source gets independent editable objects for supported mapped coordinate targets. Select a filename in the panel to show its objects, or choose **Show Base / Single Morph** to return to the single-file view. Loading a new batch replaces the previous batch; changing the base clears it.
+
+**Export Multiple Morph EBOs** writes one file per source into the chosen folder using the original filenames. Choose a different folder from the sources; existing destination files with those names can be replaced. Files with no supported coordinate targets are reported and retain their source data.
+
+Dense coordinate streams are rewritten in place. Sparse streams must fit their original allocated slot; if an edit exceeds it, export stops and the edited area must be reduced. Changed streams are decoded and checked before writing. Test exported files in-game, and see `Player_Body_Models_Documentation_End_User.md` for model-specific guidance.
 
 ---
 

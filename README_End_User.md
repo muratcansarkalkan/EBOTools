@@ -671,61 +671,29 @@ The current exporter expects exactly one used material.
 
 # 7. Player / Coach Morph EBO
 
-The **Player / Coach Morph EBO** panel handles supported player/body morph models.
+Use this panel with a compatible base EBO and existing morph EBOs. You must supply the base file yourself.
 
-This workflow is different from static stadium/court editing.
+## Edit one morph
 
-Player/body models depend on:
+1. Choose **Load Base EBO** and select the matching base model.
+2. Choose **Load Morph EBO** and select the morph to edit. Loading a morph resets the single-file objects to base positions first, so save or export prior edits before switching.
+3. Move vertices on mapped Geometry. Keep the original topology and vertex order: do not add, delete, remesh, or reorder vertices.
+4. Choose **Export Morph EBO** and save the result. Test it in-game.
 
-- a base model
-- logical morph vertices
-- rendered Geometry mappings
-- stable topology and vertex order
+The panel distinguishes **MODIFIED** source morph content from **EDITED** Blender geometry. Geometry marked **visual/base only** lacks a verified mapping and cannot be edited for morph export. Export changes only edited mapped Geometry that already has a supported coordinate stream; other source data is preserved. If you edit a UV seam, move its duplicate vertices consistently: their changes are averaged, and a large difference produces a warning.
 
----
+**Reset All to Base** restores the loaded single-file objects to the base positions. **Export Base EBO** saves edited mapped base positions while retaining the source skinning, mappings and materials. Reset a loaded morph before exporting the base. Edited visual/base-only Geometry cannot be exported as base positions.
 
-# Player Morph Workflow
+## Edit several morphs
 
-Typical sequence:
+1. Load the matching base EBO.
+2. Choose **Load Multiple Morph EBOs** and select the morph files. The tool creates separate editable objects for supported mapped coordinate targets in each file.
+3. Click a filename in the panel to show and edit its objects. Use **Show Base / Single Morph** to return to the single-file view.
+4. Choose **Export Multiple Morph EBOs** and select an output folder different from the source folder. The original filenames are used, and existing files with those names in the output folder can be replaced.
 
-1. Load the correct base model.
-2. Load the player/body morph EBO.
-3. Edit mapped Blender Geometry.
-4. Keep topology and vertex order unchanged.
-5. Export the edited morph EBO.
+Loading a new batch replaces the previous batch, and changing the base clears it. A file with no supported coordinate targets is reported and exported with its source data intact. Sparse morph edits must fit the original file's allocated space; if export reports that they do not fit, reduce the edited area and try again.
 
-The panel shows which Geometry targets are:
-
-```text
-mapped
-visual/base only
-modified by source morph
-edited in Blender
-```
-
----
-
-# Important Player Morph Rule
-
-Do not treat a player/body model like a freely rebuildable static stadium mesh.
-
-Avoid:
-
-- remeshing
-- adding vertices
-- deleting vertices
-- destructive topology changes
-- reordering the mesh
-
-Direct vertex editing is the intended workflow.
-
----
-
-# Reset Morph
-
-The player morph panel can restore loaded Geometry back to the selected base model.
-
-This is useful for restarting an edit without re-importing everything.
+See `Player_Body_Models_Documentation_End_User.md` for model-specific guidance.
 
 ---
 
